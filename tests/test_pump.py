@@ -18,7 +18,7 @@ def water() -> Fluid:
 
 
 def make_pump(**kw) -> Pump:
-    defaults = dict(shutoff_head=20.0, rated_flow=40.0 / 3600.0, rated_head=15.0)
+    defaults = {"shutoff_head": 20.0, "rated_flow": 40.0 / 3600.0, "rated_head": 15.0}
     defaults.update(kw)
     return Pump("PUMP", "s", "d", **defaults)
 

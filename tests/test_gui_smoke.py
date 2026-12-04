@@ -1,0 +1,118 @@
+"""GUI 冒烟测试：offscreen 平台下实例化主窗口并走通建模→仿真流程。"""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtWidgets import QApplication
+
+from flowturbine.core.components import Pipe, Valve
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture()
+def window(qapp):
+    from flowturbine.gui.main_window import MainWindow
+
+    return MainWindow()
+
+
+def test_main_window_instantiates(window):
+    assert "FlowTurbine" in window.windowTitle()
+    assert window._tree.topLevelItemCount() == 2  # 节点/元件 两个分组
+    window.close()  # 未修改状态，closeEvent 不应弹窗
+
+
+def test_add_node_and_component(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    window._doc.mark_dirty()
+    window._action_add_node()
+    assert "N-001" in net.nodes
+    # 无选中时回退到第一个节点作为上游
+    window._action_add_component("Pipe")
+    assert net.components["P-001"].upstream == "A"
+    assert net.nodes["N-001"] == {}  # 新下游节点自动注册
+    # 选中节点后，新增元件以其为上游
+    window._tree.setCurrentItem(window._tree.topLevelItem(0).child(0))
+    window._action_add_component("Pipe")
+    assert net.components["P-002"].upstream == "A"
+
+
+def test_property_panel_node_edit(window):
+    net = window._doc.network
+    net.add_node("A", pressure=200000)
+    window._property.show_node("A")
+    window._property._edit_node_id.setText("B")
+    window._property._edit_pressure.setText("250000")
+    window._property._apply_node()
+    assert "A" not in net.nodes
+    assert net.nodes["B"]["pressure"] == pytest.approx(250000)
+
+
+def test_property_panel_component_edit(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=50.0, diameter=0.05,
+                           roughness=4.6e-5))
+    window._property.show_component("P1")
+    editor = window._property._param_editors["length"][0]
+    editor.setValue(123.0)
+    window._property._apply_component()
+    assert net.components["P1"].length == pytest.approx(123.0)
+
+
+def test_optional_param_keeps_auto(window):
+    """可选参数（如 Elbow.fd）编辑器留空时保持“自动”语义。"""
+    net = window._doc.network
+    net.add_node("A", pressure=500000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=10.0, diameter=0.05))
+    window._action_add_component("Elbow")
+    auto_fd = net.components["E-001"].fd  # 构造期自动计算并存储
+    assert auto_fd > 0
+    window._property.show_component("E-001")
+    fd_edit = window._property._param_editors["fd"][0]
+    assert fd_edit.text().strip() == ""  # 不回填计算值，保持自动
+    window._property._apply_component()
+    assert net.components["E-001"].fd == pytest.approx(auto_fd)
+
+
+def test_run_simulation_populates_tables(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", inflow=-0.001)
+    net.add_component(Pipe("P1", "A", "B", length=50, diameter=0.05,
+                           roughness=4.6e-5))
+    net.add_component(Valve("V1", "A", "B", kv=10.0))
+    window._action_run(quiet=True)
+    results = window._results
+    assert results._node_table.rowCount() == len(net.nodes)
+    assert results._comp_table.rowCount() == len(net.components)
+    assert "收敛" in results._status.text()
+
+
+def test_open_and_save_project(window, tmp_path):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=50, diameter=0.05))
+    window._doc.mark_dirty()
+
+    path = str(tmp_path / "proj.json")
+    window._doc.save_project(path)
+    assert window._doc.dirty is False
+
+    window._doc.network = type(window._doc.network)()  # 清空模拟丢失
+    window._doc.open_project(path)
+    assert "P1" in window._doc.network.components
+    assert "A" in window._doc.network.nodes

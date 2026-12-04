@@ -4,14 +4,13 @@ import math
 
 import pytest
 
+from examples.parallel_demo import build_demo_network
+from examples.pump_demo import build_circuit
 from flowturbine.core.components import Elbow
 from flowturbine.core.fluid import Fluid
 from flowturbine.core.network import Network
 from flowturbine.core.solver.steady import SteadySolver
 from flowturbine.io.project_io import load_project, save_project
-
-from examples.parallel_demo import build_demo_network
-from examples.pump_demo import build_circuit
 
 
 @pytest.fixture(scope="module")
@@ -49,7 +48,7 @@ class TestRoundTrip:
         save_project(net0, water, path)
         net1, _ = load_project(path)
 
-        pump0, pump1 = net0.components["PUMP"], net1.components["PUMP"]
+        pump1 = net1.components["PUMP"]
         assert math.isclose(pump1.speed, 0.8)
         assert math.isclose(pump1.efficiency, 0.72)
         assert math.isclose(pump1.shutoff_head, 20.0)

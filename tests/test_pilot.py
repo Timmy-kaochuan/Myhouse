@@ -4,12 +4,11 @@ import math
 
 import pytest
 
+from examples.series_demo import build_demo_network
 from flowturbine.core.components import Pipe, Valve
 from flowturbine.core.fluid import Fluid
 from flowturbine.core.network import Network
 from flowturbine.core.solver.steady import SteadySolver
-
-from examples.series_demo import build_demo_network
 
 
 @pytest.fixture(scope="module")

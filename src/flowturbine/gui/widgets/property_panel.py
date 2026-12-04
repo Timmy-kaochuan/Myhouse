@@ -1,0 +1,304 @@
+"""属性面板：按选中对象（节点/元件/工质）动态生成编辑表单。
+
+元件编辑通过元件类的构造签名自省生成参数控件，保存时重建元件对象；
+参数名与属性名不一致（管件 diameter -> d_ref）沿用 project_io 的别名表。
+"""
+
+from __future__ import annotations
+
+import inspect
+import types
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from flowturbine.core.fluid import Fluid
+from flowturbine.io.project_io import _PARAM_ALIASES
+
+_SKIP = {"self", "component_id", "upstream", "downstream"}
+
+_UNITS = {
+    "length": "m", "diameter": "m", "d_ref": "m", "d_upstream": "m",
+    "d_downstream": "m", "roughness": "m", "kv": "m³/h @1bar",
+    "opening": "0~1", "shutoff_head": "m", "rated_flow": "m³/s",
+    "rated_head": "m", "speed": "0~1", "efficiency": "0~1",
+    "rc": "×D", "angle": "°", "K": "-",
+}
+
+# 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）
+_REQUIRED_DEFAULTS: dict[str, float] = {
+    "length": 1.0, "diameter": 0.05, "roughness": 4.6e-5, "kv": 10.0,
+    "shutoff_head": 20.0, "rated_flow": 1e-3, "rated_head": 15.0,
+    "d_ref": 0.05, "d_upstream": 0.05, "d_downstream": 0.025,
+}
+
+
+def _param_specs(cls: type) -> list[tuple[str, object, object]]:
+    """元件构造参数 [(名称, 默认值, 注解)]，跳过连接性参数。"""
+    specs = []
+    params = list(inspect.signature(cls.__init__).parameters.values())
+    for p in params[1:]:
+        if p.name in _SKIP:
+            continue
+        specs.append((p.name, p.default, p.annotation))
+    return specs
+
+
+def default_component_params(cls: type) -> dict:
+    """新建元件时的默认参数：签名默认值优先，必需参数用兜底值。"""
+    params = {}
+    for name, default, annotation in _param_specs(cls):
+        if default is inspect.Parameter.empty:
+            if name in _REQUIRED_DEFAULTS:
+                params[name] = _REQUIRED_DEFAULTS[name]
+            elif isinstance(annotation, types.UnionType):
+                params[name] = None
+            elif annotation is bool:
+                params[name] = False
+            else:
+                params[name] = 1.0
+        else:
+            params[name] = default
+    return params
+
+
+def _make_editor(default: object, annotation: object):
+    """按参数类型创建编辑控件，返回 (控件, 取值函数)。"""
+    if annotation is bool:
+        box = QCheckBox()
+        box.setChecked(bool(default))
+        return box, box.isChecked
+    if isinstance(annotation, types.UnionType):  # float | None
+        edit = QLineEdit()
+        edit.setPlaceholderText("留空 = 自动/默认")
+        if default is not inspect.Parameter.empty and default is not None:
+            edit.setText(f"{default:.6g}")
+        return edit, (lambda: None if not edit.text().strip()
+                      else float(edit.text()))
+    spin = QDoubleSpinBox()
+    spin.setRange(-1e12, 1e12)
+    spin.setDecimals(6)
+    if isinstance(default, (int, float)) and not isinstance(default, bool):
+        spin.setValue(float(default))
+    return spin, spin.value
+
+
+class PropertyPanel(QWidget):
+    """属性面板：显示并编辑当前选中对象，应用修改后发出 modified。"""
+
+    modified = Signal()
+
+    def __init__(self, doc, parent=None) -> None:
+        super().__init__(parent)
+        self._doc = doc
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(4, 4, 4, 4)
+        self.show_overview()
+
+    # ------------------------------------------------------------ 视图构建
+
+    def _clear(self) -> None:
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def _add_stretch(self) -> None:
+        self._layout.addStretch(1)
+
+    def show_overview(self) -> None:
+        self._clear()
+        box = QGroupBox("工程概览")
+        form = QFormLayout(box)
+        form.addRow("工质：", QLabel(f"{self._doc.fluid.name}"
+                                     f" @ {self._doc.fluid.temperature:.2f} K"))
+        form.addRow("节点数：", QLabel(str(len(self._doc.network.nodes))))
+        form.addRow("元件数：", QLabel(str(len(self._doc.network.components))))
+        hint = QLabel("在左侧树中选择节点或元件以编辑属性；\n"
+                      "通过“建模”菜单添加节点与元件，\n"
+                      "“仿真”菜单运行稳态计算。")
+        hint.setWordWrap(True)
+        self._layout.addWidget(box)
+        self._layout.addWidget(hint)
+        self._add_stretch()
+
+    # ------------------------------------------------------------ 节点
+
+    def show_node(self, node_id: str) -> None:
+        self._clear()
+        self._node_id = node_id
+        props = self._doc.network.nodes[node_id]
+        box = QGroupBox(f"节点 {node_id}")
+        form = QFormLayout(box)
+        self._edit_node_id = QLineEdit(node_id)
+        form.addRow("节点 ID", self._edit_node_id)
+        self._edit_pressure = QLineEdit()
+        self._edit_pressure.setPlaceholderText("留空 = 内部节点")
+        if props.get("pressure") is not None:
+            self._edit_pressure.setText(f"{props['pressure']:.6g}")
+        form.addRow("压力边界 [Pa]", self._edit_pressure)
+        self._edit_inflow = QLineEdit()
+        self._edit_inflow.setPlaceholderText("留空 = 无外部注入")
+        if props.get("inflow") is not None:
+            self._edit_inflow.setText(f"{props['inflow']:.6g}")
+        form.addRow("外部注入 [m³/s]", self._edit_inflow)
+        note = QLabel("inflow 正值 = 注入源，负值 = 需求/分流（体积流量）。")
+        note.setWordWrap(True)
+        btn = QPushButton("应用修改")
+        btn.clicked.connect(self._apply_node)
+        self._layout.addWidget(box)
+        self._layout.addWidget(note)
+        self._layout.addWidget(btn)
+        self._add_stretch()
+
+    def _apply_node(self) -> None:
+        net = self._doc.network
+        old = self._node_id
+        new = self._edit_node_id.text().strip()
+        if not new:
+            QMessageBox.warning(self, "无效", "节点 ID 不能为空")
+            return
+        if new != old and new in net.nodes:
+            QMessageBox.warning(self, "重名", f"节点 {new} 已存在")
+            return
+        props: dict = {}
+        try:
+            if text := self._edit_pressure.text().strip():
+                props["pressure"] = float(text)
+            if text := self._edit_inflow.text().strip():
+                props["inflow"] = float(text)
+        except ValueError:
+            QMessageBox.warning(self, "无效", "压力/注入须为数字")
+            return
+        rebuilt = {new if k == old else k: props if k == old else v
+                   for k, v in net.nodes.items()}
+        net.nodes.clear()
+        net.nodes.update(rebuilt)
+        if new != old:
+            for comp in net.components.values():
+                if comp.upstream == old:
+                    comp.upstream = new
+                if comp.downstream == old:
+                    comp.downstream = new
+        self._doc.mark_dirty()
+        self.show_node(new)
+
+    # ------------------------------------------------------------ 元件
+
+    def show_component(self, comp_id: str) -> None:
+        self._clear()
+        comp = self._doc.network.components[comp_id]
+        self._comp = comp
+        self._cls = type(comp)
+        box = QGroupBox(f"{self._cls.__name__} {comp_id}")
+        form = QFormLayout(box)
+        self._edit_comp_id = QLineEdit(comp_id)
+        form.addRow("元件 ID", self._edit_comp_id)
+        self._edit_up = QLineEdit(comp.upstream)
+        self._edit_down = QLineEdit(comp.downstream)
+        form.addRow("上游节点", self._edit_up)
+        form.addRow("下游节点", self._edit_down)
+        self._param_editors: dict[str, tuple] = {}
+        aliases = _PARAM_ALIASES.get(self._cls.__name__, {})
+        for name, default, annotation in _param_specs(self._cls):
+            widget, getter = _make_editor(default, annotation)
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(bool(getattr(comp, aliases.get(name, name))))
+            elif isinstance(widget, QDoubleSpinBox):
+                current = getattr(comp, aliases.get(name, name), None)
+                if current is not None:
+                    widget.setValue(float(current))
+            # 可选参数（如 fd/变径角）一律留空表示“自动”，不回填计算值
+            unit = _UNITS.get(name)
+            label = f"{name} [{unit}]" if unit else name
+            form.addRow(label, widget)
+            self._param_editors[name] = (widget, getter)
+
+        note = QLabel("修改连接（上下游节点）会自动创建未注册的节点。")
+        note.setWordWrap(True)
+        btn = QPushButton("应用修改")
+        btn.clicked.connect(self._apply_component)
+        self._layout.addWidget(box)
+        self._layout.addWidget(note)
+        self._layout.addWidget(btn)
+        self._add_stretch()
+
+    def _apply_component(self) -> None:
+        net = self._doc.network
+        old = self._comp.component_id
+        new = self._edit_comp_id.text().strip()
+        up = self._edit_up.text().strip()
+        down = self._edit_down.text().strip()
+        if not (new and up and down):
+            QMessageBox.warning(self, "无效", "元件 ID 与上下游节点不能为空")
+            return
+        if new != old and new in net.components:
+            QMessageBox.warning(self, "重名", f"元件 {new} 已存在")
+            return
+        params: dict = {}
+        try:
+            for name, (_w, getter) in self._param_editors.items():
+                params[name] = getter()
+        except ValueError:
+            QMessageBox.warning(self, "无效", "数值参数格式错误")
+            return
+        try:
+            new_comp = self._cls(new, up, down, **params)
+        except (TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "参数错误", str(exc))
+            return
+        rebuilt = {new if k == old else k: new_comp if k == old else v
+                   for k, v in net.components.items()}
+        net.components.clear()
+        net.components.update(rebuilt)
+        net.add_component(new_comp)  # 确保上下游节点已注册
+        self._doc.mark_dirty()
+        self.show_component(new)
+
+    # ------------------------------------------------------------ 工质
+
+    def show_fluid(self) -> None:
+        self._clear()
+        fluid = self._doc.fluid
+        box = QGroupBox("工质")
+        form = QFormLayout(box)
+        self._edit_fluid_name = QLineEdit(fluid.name)
+        form.addRow("CoolProp 流体名", self._edit_fluid_name)
+        self._edit_fluid_temp = QLineEdit(f"{fluid.temperature:.4g}")
+        form.addRow("温度 [K]", self._edit_fluid_temp)
+        note = QLabel("如 Water / Air / R134a，物性由 CoolProp 计算。")
+        note.setWordWrap(True)
+        btn = QPushButton("应用修改")
+        btn.clicked.connect(self._apply_fluid)
+        self._layout.addWidget(box)
+        self._layout.addWidget(note)
+        self._layout.addWidget(btn)
+        self._add_stretch()
+
+    def _apply_fluid(self) -> None:
+        name = self._edit_fluid_name.text().strip()
+        try:
+            temperature = float(self._edit_fluid_temp.text())
+        except ValueError:
+            QMessageBox.warning(self, "无效", "温度须为数字（开尔文）")
+            return
+        try:
+            fluid = Fluid(name, temperature=temperature)
+            _ = fluid.density  # 触发 CoolProp 校验流体名
+        except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：CoolProp 异常弹窗提示
+            QMessageBox.warning(self, "工质无效", f"CoolProp 无法计算物性：{exc}")
+            return
+        self._doc.fluid = fluid
+        self._doc.mark_dirty()
+        self.show_fluid()
