@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from flowturbine.core.components import Pipe, Valve
@@ -40,7 +41,7 @@ def test_add_node_and_component(window):
     # 无选中时回退到第一个节点作为上游
     window._action_add_component("Pipe")
     assert net.components["P-001"].upstream == "A"
-    assert net.nodes["N-001"] == {}  # 新下游节点自动注册
+    assert "pressure" not in net.nodes["N-001"]  # 新下游节点自动注册（无边界属性）
     # 选中节点后，新增元件以其为上游
     window._tree.setCurrentItem(window._tree.topLevelItem(0).child(0))
     window._action_add_component("Pipe")
@@ -116,3 +117,59 @@ def test_open_and_save_project(window, tmp_path):
     window._doc.open_project(path)
     assert "P1" in window._doc.network.components
     assert "A" in window._doc.network.nodes
+
+
+def _build_net(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=10, diameter=0.05))
+    window._doc.mark_dirty()
+    return net
+
+
+def test_topology_canvas_builds_items(window):
+    net = _build_net(window)
+    canvas = window._canvas
+    assert set(canvas._node_items) == set(net.nodes)
+    assert set(canvas._comp_items) == {"P1"}
+    assert "x" in net.nodes["A"] and "y" in net.nodes["B"]  # 自动布局
+
+
+def test_canvas_selection_syncs_tree_and_property(window):
+    _build_net(window)
+    window._canvas._node_items["A"].setSelected(True)
+    assert window._tree.currentItem().data(
+        0, Qt.ItemDataRole.UserRole) == ("node", "A")
+    assert window._property._node_id == "A"
+
+
+def test_canvas_node_move_persists(window):
+    _build_net(window)
+    item = window._canvas._node_items["B"]
+    item.setPos(500.0, -300.0)
+    window._canvas.commit_node_position(item)
+    net = window._doc.network
+    assert net.nodes["B"]["x"] == pytest.approx(500.0)
+    assert net.nodes["B"]["y"] == pytest.approx(-300.0)
+    assert window._doc.dirty
+
+
+def test_property_edit_preserves_layout(window):
+    net = window._doc.network
+    net.add_node("A", pressure=100000)
+    net.nodes["A"]["x"], net.nodes["A"]["y"] = 123.0, 456.0
+    window._property.show_node("A")
+    window._property._edit_pressure.setText("150000")
+    window._property._apply_node()
+    assert net.nodes["A"]["x"] == pytest.approx(123.0)
+    assert net.nodes["A"]["pressure"] == pytest.approx(150000)
+
+
+def test_auto_layout_clears_coords(window):
+    net = window._doc.network
+    net.add_node("A")
+    net.nodes["A"]["x"] = 999.0
+    window._doc.mark_dirty()
+    window._canvas.auto_layout()
+    assert net.nodes["A"]["x"] != 999.0

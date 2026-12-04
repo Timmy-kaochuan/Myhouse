@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QScrollArea,
     QSplitter,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -24,6 +25,7 @@ from flowturbine.gui.widgets.property_panel import (
     default_component_params,
 )
 from flowturbine.gui.widgets.result_panel import ResultPanel
+from flowturbine.gui.widgets.topology_canvas import TopologyCanvas
 from flowturbine.io.project_io import COMPONENT_TYPES
 
 _FILE_FILTER = "FlowTurbine 工程 (*.json)"
@@ -62,7 +64,13 @@ class MainWindow(QMainWindow):
         self._property_scroll.setWidgetResizable(True)
         self._property_scroll.setWidget(self._property)
 
+        self._canvas = TopologyCanvas(self._doc)
+        self._canvas.selection_changed.connect(self._on_canvas_selection)
+        self._canvas.blank_clicked.connect(self._on_canvas_blank)
         self._results = ResultPanel()
+        self._right_tabs = QTabWidget()
+        self._right_tabs.addTab(self._canvas, "拓扑图")
+        self._right_tabs.addTab(self._results, "仿真结果")
 
         left = QSplitter(Qt.Orientation.Vertical)
         left.addWidget(self._tree)
@@ -70,7 +78,7 @@ class MainWindow(QMainWindow):
         left.setSizes([360, 320])
         main_split = QSplitter(Qt.Orientation.Horizontal)
         main_split.addWidget(left)
-        main_split.addWidget(self._results)
+        main_split.addWidget(self._right_tabs)
         main_split.setSizes([460, 700])
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -114,6 +122,9 @@ class MainWindow(QMainWindow):
         m_del = m_model.addAction("删除选中对象(&L)")
         m_del.setShortcut("Del")
         m_del.triggered.connect(self._action_delete)
+        m_layout = m_model.addAction("自动布局(&A)")
+        m_layout.setShortcut("Ctrl+L")
+        m_layout.triggered.connect(self._canvas.auto_layout)
 
         m_run = self.menuBar().addMenu("仿真(&S)")
         act_fluid = m_run.addAction("工质设置…(&F)")
@@ -194,6 +205,22 @@ class MainWindow(QMainWindow):
             self._property.show_node(obj_id)
         else:
             self._property.show_component(obj_id)
+        self._canvas.sync_selection(kind, obj_id)
+
+    def _on_canvas_selection(self, kind: str, obj_id: str) -> None:
+        """画布选中 -> 树选中（进而联动属性面板）。"""
+        for i in range(self._tree.topLevelItemCount()):
+            root = self._tree.topLevelItem(i)
+            for j in range(root.childCount()):
+                child = root.child(j)
+                if child.data(0, Qt.ItemDataRole.UserRole) == (kind, obj_id):
+                    self._tree.setCurrentItem(child)
+                    return
+
+    def _on_canvas_blank(self) -> None:
+        """点击画布空白：取消选中，属性面板回到概览。"""
+        self._tree.clearSelection()
+        self._property.show_overview()
 
     # ------------------------------------------------------------ 文件操作
 
@@ -324,6 +351,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "仿真失败", str(exc))
             return
         self._results.set_results(results, self._doc.network)
+        self._right_tabs.setCurrentWidget(self._results)
         state = "收敛" if results["converged"] else "未收敛"
         self.statusBar().showMessage(
             f"仿真{state}：{results['iterations']} 次迭代，"

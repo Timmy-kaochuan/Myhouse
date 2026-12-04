@@ -172,7 +172,10 @@ class PropertyPanel(QWidget):
         if new != old and new in net.nodes:
             QMessageBox.warning(self, "重名", f"节点 {new} 已存在")
             return
-        props: dict = {}
+        # 保留压力/注入以外的键（画布布局坐标 x/y 等）
+        old_props = net.nodes.get(old, {})
+        props: dict = {k: v for k, v in old_props.items()
+                       if k not in ("pressure", "inflow")}
         try:
             if text := self._edit_pressure.text().strip():
                 props["pressure"] = float(text)
