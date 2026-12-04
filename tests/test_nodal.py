@@ -1,0 +1,183 @@
+"""通用节点法求解器测试：并联、环网、外部注入与鲁棒性。"""
+
+import math
+
+import pytest
+
+from flowturbine.core.components import Pipe, Valve
+from flowturbine.core.fluid import Fluid
+from flowturbine.core.network import Network
+from flowturbine.core.solver.steady import SteadySolver
+
+
+@pytest.fixture(scope="module")
+def water() -> Fluid:
+    return Fluid("Water", 293.15)
+
+
+def _add_pipe(net: Network, cid: str, u: str, d: str,
+              length: float, diameter: float = 0.05) -> None:
+    net.add_component(Pipe(cid, u, d, length=length, diameter=diameter))
+
+
+def _mass_balance(net: Network, result: dict, node: str) -> float:
+    """节点净流量（流入-流出-注入），收敛时应为 0。"""
+    balance = net.nodes[node].get("inflow", 0.0)
+    for comp in net.components.values():
+        q = result["components"][comp.component_id]["flow_rate"]
+        if comp.downstream == node:
+            balance += q
+        if comp.upstream == node:
+            balance -= q
+    return balance
+
+
+class TestParallel:
+    def test_two_equal_branches(self, water: Fluid) -> None:
+        """两条完全相同的并联支路：流量均分、压降相等、质量守恒。"""
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("r", pressure=3.0e5)
+        net.add_node("a")
+        net.add_node("b")
+        _add_pipe(net, "P1", "s", "a", 20.0)
+        _add_pipe(net, "P2", "a", "b", 50.0)
+        _add_pipe(net, "P3", "a", "b", 50.0)
+        _add_pipe(net, "P4", "b", "r", 20.0)
+
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+        q1 = res["components"]["P1"]["flow_rate"]
+        q2 = res["components"]["P2"]["flow_rate"]
+        q3 = res["components"]["P3"]["flow_rate"]
+        q4 = res["components"]["P4"]["flow_rate"]
+
+        assert math.isclose(q2, q3, rel_tol=1e-6)          # 对称均分
+        assert math.isclose(q1, q2 + q3, rel_tol=1e-8)     # 节点 a 质量守恒
+        assert math.isclose(q1, q4, rel_tol=1e-8)          # 干管流量一致
+        dp2 = res["components"]["P2"]["pressure_drop"]
+        dp3 = res["components"]["P3"]["pressure_drop"]
+        assert math.isclose(dp2, dp3, rel_tol=1e-8)        # 并联压降相等
+        assert abs(_mass_balance(net, res, "a")) < 1e-9
+        assert abs(_mass_balance(net, res, "b")) < 1e-9
+
+    def test_longer_branch_takes_less_flow(self, water: Fluid) -> None:
+        """同径并联，L=100 vs L=50：流量比 ≈ sqrt(2)=1.414（湍流区）。"""
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("r", pressure=3.0e5)
+        net.add_node("a")
+        net.add_node("b")
+        _add_pipe(net, "P1", "s", "a", 10.0)
+        _add_pipe(net, "P-short", "a", "b", 50.0)
+        _add_pipe(net, "P-long", "a", "b", 100.0)
+        _add_pipe(net, "P4", "b", "r", 10.0)
+
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+        q_short = res["components"]["P-short"]["flow_rate"]
+        q_long = res["components"]["P-long"]["flow_rate"]
+        assert 1.30 < q_short / q_long < 1.50
+
+        dp_short = res["components"]["P-short"]["pressure_drop"]
+        dp_long = res["components"]["P-long"]["pressure_drop"]
+        assert math.isclose(dp_short, dp_long, rel_tol=1e-8)
+
+
+class TestLoop:
+    def test_ring_energy_balance(self, water: Fluid) -> None:
+        """环网：A→B 两条路径（直管 vs 管道+阀门）压降必须相等。"""
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("r", pressure=3.0e5)
+        net.add_node("a")
+        net.add_node("b")
+        net.add_node("c")
+        _add_pipe(net, "P1", "s", "a", 30.0, diameter=0.08)
+        _add_pipe(net, "P2", "a", "b", 60.0)                 # 路径 1：直管
+        _add_pipe(net, "P3", "a", "c", 100.0)                # 路径 2：管道+阀门
+        net.add_component(Valve("V1", "c", "b", kv=32.0, opening=0.7))
+        _add_pipe(net, "P4", "b", "r", 30.0, diameter=0.08)
+
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+
+        dp2 = res["components"]["P2"]["pressure_drop"]
+        dp3 = res["components"]["P3"]["pressure_drop"]
+        dpv = res["components"]["V1"]["pressure_drop"]
+        assert math.isclose(dp2, dp3 + dpv, rel_tol=1e-6)   # 环能量平衡
+
+        q1 = res["components"]["P1"]["flow_rate"]
+        q2 = res["components"]["P2"]["flow_rate"]
+        q3 = res["components"]["P3"]["flow_rate"]
+        q4 = res["components"]["P4"]["flow_rate"]
+        assert math.isclose(q1, q2 + q3, rel_tol=1e-8)
+        assert math.isclose(q1, q4, rel_tol=1e-8)
+        assert q2 > 0 and q3 > 0                            # 两路径均正向流动
+        for node in ("a", "b", "c"):
+            assert abs(_mass_balance(net, res, node)) < 1e-9
+
+
+class TestExternalFlow:
+    def test_single_boundary_with_demands(self, water: Fluid) -> None:
+        """一个压力边界 + 节点需求：流量由需求决定，沿途压力递减。"""
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("d1", inflow=-0.002)   # 需求 2 L/s
+        net.add_node("d2", inflow=-0.003)   # 需求 3 L/s
+        _add_pipe(net, "P1", "s", "d1", 30.0)
+        _add_pipe(net, "P2", "d1", "d2", 50.0)
+
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+        # P1 输送全部需求（0.002+0.003），P2 只输送 d2 的需求
+        assert math.isclose(res["components"]["P1"]["flow_rate"], 0.005,
+                            rel_tol=1e-6)
+        assert math.isclose(res["components"]["P2"]["flow_rate"], 0.003,
+                            rel_tol=1e-6)
+        p = res["node_pressures"]
+        assert p["d2"] < p["d1"] < p["s"]
+
+
+class TestRobustness:
+    def test_direct_two_boundaries(self, water: Fluid) -> None:
+        """无未知节点：两边界直连，元件流量由压差直接确定。"""
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("r", pressure=3.0e5)
+        _add_pipe(net, "P1", "s", "r", 100.0)
+
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+        assert res["iterations"] == 0
+        dp = res["components"]["P1"]["pressure_drop"]
+        assert math.isclose(dp, 2.0e5, rel_tol=1e-12)
+        assert res["components"]["P1"]["flow_rate"] > 0
+
+    def test_no_boundary_raises(self, water: Fluid) -> None:
+        net = Network()
+        net.add_node("a")
+        net.add_node("b")
+        _add_pipe(net, "P1", "a", "b", 10.0)
+        with pytest.raises(ValueError):
+            SteadySolver(net, water).solve()
+
+    def test_isolated_unknown_node_raises(self, water: Fluid) -> None:
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("r", pressure=3.0e5)
+        net.add_node("isolated")
+        _add_pipe(net, "P1", "s", "r", 10.0)
+        with pytest.raises(ValueError):
+            SteadySolver(net, water).solve()
+
+    def test_series_case_matches_series_solver(self, water: Fluid) -> None:
+        """节点法结果与串联专用求解器互相印证。"""
+        from examples.series_demo import build_demo_network
+
+        net = build_demo_network()
+        q_series = SteadySolver(net, water).solve_series("supply", "return")["flow_rate"]
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+        q_nodal = res["components"]["P-001"]["flow_rate"]
+        assert math.isclose(q_series, q_nodal, rel_tol=1e-4)

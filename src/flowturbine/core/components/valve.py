@@ -26,3 +26,9 @@ class Valve(Component):
         kv_eff = self.kv * self.opening
         q_h = abs(flow_rate) * 3600.0  # m^3/h
         return 1e5 * (q_h / kv_eff) ** 2 * (fluid.density / 1000.0)
+
+    def flow_at(self, dp: float, fluid) -> float:
+        """给定压降求流量；全关时任何有限压降下流量为 0。"""
+        if self.opening <= 0:
+            return 0.0
+        return super().flow_at(dp, fluid)
