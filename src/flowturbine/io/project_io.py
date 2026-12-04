@@ -1,13 +1,123 @@
-"""工程文件读写（保存/加载、导入导出）。"""
+"""工程文件读写：JSON 格式的保存/加载。
 
+文件结构::
+
+    {
+      "format": "flowturbine-project",
+      "version": 1,
+      "fluid":   {"name": "Water", "temperature": 293.15},
+      "nodes":   {"节点id": {"pressure": ..., "inflow": ...}, ...},
+      "components": [
+        {"type": "Pipe", "component_id": "P-001",
+         "upstream": "supply", "downstream": "junction",
+         "params": {"length": 100.0, "diameter": 0.05, "roughness": 4.6e-05}},
+        ...
+      ]
+    }
+
+元件参数通过 inspect 自省构造函数签名提取，构造参数与属性名不一致时
+（管件的 diameter -> d_ref）通过 _PARAM_ALIASES 映射。
+"""
+
+import inspect
 import json
 
+from flowturbine.core.components import (
+    Elbow,
+    Entrance,
+    Exit,
+    Pipe,
+    Pump,
+    Reducer,
+    Tee,
+    Valve,
+)
+from flowturbine.core.fluid import Fluid
+from flowturbine.core.network import Network
 
-def save_project(network, path: str) -> None:
-    """将管网工程序列化为 JSON 文件。TODO"""
-    raise NotImplementedError
+_FORMAT = "flowturbine-project"
+_VERSION = 1
+
+# 类型名 -> 组件类（注册表：新增可序列化元件在此登记）
+COMPONENT_TYPES: dict[str, type] = {
+    cls.__name__: cls
+    for cls in (Pipe, Valve, Pump, Elbow, Tee, Reducer, Entrance, Exit)
+}
+
+# 构造参数名 -> 对象属性名（仅当二者不同时需要登记）
+_PARAM_ALIASES: dict[str, dict[str, str]] = {
+    "Elbow": {"diameter": "d_ref"},
+    "Tee": {"diameter": "d_ref"},
+    "Reducer": {"d_downstream": "d_ref"},
+    "Entrance": {"diameter": "d_ref"},
+    "Exit": {"diameter": "d_ref"},
+}
 
 
-def load_project(path: str):
-    """从 JSON 文件恢复管网工程。TODO"""
-    raise NotImplementedError
+def _component_params(cls: type) -> tuple[str, ...]:
+    """组件构造函数中除 (component_id, upstream, downstream) 外的参数名。"""
+    skip = {"self", "component_id", "upstream", "downstream"}
+    return tuple(p.name for p in inspect.signature(cls.__init__).parameters.values()
+                 if p.name not in skip)
+
+
+def save_project(network: Network, fluid: Fluid, path: str) -> None:
+    """将管网工程与工质物性序列化为 JSON 文件。"""
+    data = {
+        "format": _FORMAT,
+        "version": _VERSION,
+        "fluid": {"name": fluid.name, "temperature": fluid.temperature},
+        "nodes": {nid: dict(props) for nid, props in network.nodes.items()},
+        "components": [],
+    }
+    for comp in network.components.values():
+        cls_name = type(comp).__name__
+        if cls_name not in COMPONENT_TYPES:
+            raise TypeError(f"元件 {comp.component_id} 的类型 {cls_name} "
+                            f"不支持序列化，请在 COMPONENT_TYPES 中登记")
+        aliases = _PARAM_ALIASES.get(cls_name, {})
+        params = {}
+        for name in _component_params(COMPONENT_TYPES[cls_name]):
+            attr = aliases.get(name, name)
+            params[name] = getattr(comp, attr)
+        data["components"].append({
+            "type": cls_name,
+            "component_id": comp.component_id,
+            "upstream": comp.upstream,
+            "downstream": comp.downstream,
+            "params": params,
+        })
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def load_project(path: str) -> tuple[Network, Fluid]:
+    """从 JSON 工程文件恢复 (管网, 工质)。"""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    if data.get("format") != _FORMAT:
+        raise ValueError(f"不是 FlowTurbine 工程文件: {path}")
+    if data.get("version") != _VERSION:
+        raise ValueError(f"不支持的工程文件版本: {data.get('version')}")
+
+    fluid = Fluid(data["fluid"]["name"],
+                  temperature=data["fluid"]["temperature"])
+    net = Network()
+    for nid, props in data.get("nodes", {}).items():
+        net.add_node(nid, **props)
+
+    for item in data.get("components", []):
+        cls_name = item["type"]
+        if cls_name not in COMPONENT_TYPES:
+            raise TypeError(f"未知元件类型: {cls_name}")
+        cls = COMPONENT_TYPES[cls_name]
+        params = item.get("params", {})
+        unknown = set(params) - set(_component_params(cls))
+        if unknown:
+            raise TypeError(f"元件 {item['component_id']} 存在无效参数: "
+                            f"{sorted(unknown)}")
+        net.add_component(cls(item["component_id"], item["upstream"],
+                              item["downstream"], **params))
+    return net, fluid

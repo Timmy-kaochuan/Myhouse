@@ -67,6 +67,10 @@ class Elbow(Fitting):
         super().__init__(component_id, upstream, downstream, K, diameter)
         self.angle = angle
         self.rc = rc
+        self.miter = miter
+        self.fd = fd
+        self.roughness = roughness
+        self.Re = Re
 
 
 class Tee(Fitting):
@@ -87,6 +91,7 @@ class Tee(Fitting):
         super().__init__(component_id, upstream, downstream,
                          l_over_d * fd_t, diameter)
         self.branch = branch
+        self.roughness = roughness
 
 
 class Reducer(Fitting):
@@ -107,6 +112,9 @@ class Reducer(Fitting):
         super().__init__(component_id, upstream, downstream, K, d_downstream)
         self.d_upstream = d_upstream
         self.angle = angle
+        self.fd = fd
+        self.roughness = roughness
+        self.Re = Re
 
 
 class Entrance(Fitting):
