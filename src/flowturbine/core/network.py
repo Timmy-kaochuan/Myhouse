@@ -7,6 +7,7 @@ class Network:
     def __init__(self) -> None:
         self.nodes: dict[str, dict] = {}
         self.components: dict[str, object] = {}
+        self.rpm = 0.0  # 转速 [r/min]；元件的 r_in/r_out 为到旋转轴距离
 
     def add_node(self, node_id: str, **props) -> None:
         """添加节点。props 支持：

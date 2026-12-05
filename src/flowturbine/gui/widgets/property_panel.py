@@ -257,11 +257,35 @@ class PropertyPanel(QWidget):
             form.addRow(label, widget)
             self._param_editors[name] = (widget, getter)
 
+        # 旋转效应组（动态属性，不进构造函数）
+        rot_box = QGroupBox("旋转效应")
+        rot_form = QFormLayout(rot_box)
+        self._edit_r_in = QLineEdit()
+        self._edit_r_in.setPlaceholderText("留空 = 不参与")
+        if getattr(comp, "r_in", None) is not None:
+            self._edit_r_in.setText(f"{comp.r_in:.6g}")
+        rot_form.addRow("进口半径 r_in [m]", self._edit_r_in)
+        self._edit_r_out = QLineEdit()
+        self._edit_r_out.setPlaceholderText("留空 = 不参与")
+        if getattr(comp, "r_out", None) is not None:
+            self._edit_r_out.setText(f"{comp.r_out:.6g}")
+        rot_form.addRow("出口半径 r_out [m]", self._edit_r_out)
+        k_cor = getattr(comp, "coriolis_k", None)
+        self._edit_cor = QLineEdit(
+            f"{(1.0 if k_cor is None else k_cor):.6g}")
+        self._edit_cor.setPlaceholderText("默认 1.0")
+        rot_form.addRow("科氏系数 coriolis_k [-]", self._edit_cor)
+        rot_note = QLabel("离心增压 = ½ρω²(r_out²−r_in²)，外流为正驱动；"
+                          "科氏摩擦乘子 M = 1+k·(ωD_h/w)，孔板不适用。")
+        rot_note.setWordWrap(True)
+
         note = QLabel("修改连接（上下游节点）会自动创建未注册的节点。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
         btn.clicked.connect(self._apply_component)
         self._layout.addWidget(box)
+        self._layout.addWidget(rot_box)
+        self._layout.addWidget(rot_note)
         self._layout.addWidget(note)
         self._layout.addWidget(btn)
         self._add_stretch()
@@ -290,6 +314,18 @@ class PropertyPanel(QWidget):
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "参数错误", str(exc))
             return
+        try:
+            for key, edit in (("r_in", self._edit_r_in),
+                              ("r_out", self._edit_r_out),
+                              ("coriolis_k", self._edit_cor)):
+                text = edit.text().strip()
+                if text:
+                    setattr(new_comp, key, float(text))
+                else:
+                    setattr(new_comp, key, None)
+        except ValueError:
+            QMessageBox.warning(self, "无效", "旋转参数须为数字")
+            return
         rebuilt = {new if k == old else k: new_comp if k == old else v
                    for k, v in net.components.items()}
         net.components.clear()
@@ -309,7 +345,13 @@ class PropertyPanel(QWidget):
         form.addRow("CoolProp 流体名", self._edit_fluid_name)
         self._edit_fluid_temp = QLineEdit(f"{fluid.temperature:.4g}")
         form.addRow("温度 [K]", self._edit_fluid_temp)
-        note = QLabel("如 Water / Air / R134a，物性由 CoolProp 计算。")
+        rpm = getattr(self._doc.network, "rpm", 0.0)
+        self._edit_rpm = QLineEdit(f"{rpm:.6g}")
+        self._edit_rpm.setPlaceholderText("0 = 静止（不启用旋转效应）")
+        form.addRow("转速 [r/min]", self._edit_rpm)
+        note = QLabel("如 Water / Air / R134a，物性由 CoolProp 计算。\n"
+                      "转速启用后，填写了内/外半径的元件计入离心增压，"
+                      "管道/肋化通道计入科氏力摩擦乘子。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
         btn.clicked.connect(self._apply_fluid)
@@ -322,8 +364,9 @@ class PropertyPanel(QWidget):
         name = self._edit_fluid_name.text().strip()
         try:
             temperature = float(self._edit_fluid_temp.text())
+            rpm = float(self._edit_rpm.text().strip() or 0.0)
         except ValueError:
-            QMessageBox.warning(self, "无效", "温度须为数字（开尔文）")
+            QMessageBox.warning(self, "无效", "温度/转速须为数字")
             return
         try:
             fluid = Fluid(name, temperature=temperature)
@@ -332,5 +375,6 @@ class PropertyPanel(QWidget):
             QMessageBox.warning(self, "工质无效", f"CoolProp 无法计算物性：{exc}")
             return
         self._doc.fluid = fluid
+        self._doc.network.rpm = rpm
         self._doc.mark_dirty()
         self.show_fluid()

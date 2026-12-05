@@ -34,8 +34,8 @@ class ResultPanel(QWidget):
             ["节点", "静压 [Pa]", "总压 [Pa]", "静温 [K]", "总温 [K]"])
         self._comp_table = self._make_table(
             ["元件", "类型", "流量 [m³/s]", "质量流量 [kg/s]", "流速 [m/s]",
-             "Ma", "静压降 [Pa]", "总压降 [Pa]", "静温入 [K]", "静温出 [K]",
-             "总温入 [K]", "总温出 [K]"])
+             "Ma", "静压降 [Pa]", "离心增压 [Pa]", "总压降 [Pa]",
+             "静温入 [K]", "静温出 [K]", "总温入 [K]", "总温出 [K]"])
         self._tabs.addTab(self._node_table, "节点气动参数")
         self._tabs.addTab(self._comp_table, "元件气动参数")
         self._aero = None
@@ -100,11 +100,13 @@ class ResultPanel(QWidget):
             self._comp_table.setItem(row, 5, QTableWidgetItem(_fmt(ai.get("Ma"))))
             self._comp_table.setItem(row, 6,
                                      QTableWidgetItem(_fmt(info.get("pressure_drop"))))
-            self._comp_table.setItem(row, 7, QTableWidgetItem(_fmt(ai.get("dp0"))))
-            self._comp_table.setItem(row, 8, QTableWidgetItem(_fmt(ai.get("T_in"))))
-            self._comp_table.setItem(row, 9, QTableWidgetItem(_fmt(ai.get("T_out"))))
-            self._comp_table.setItem(row, 10, QTableWidgetItem(_fmt(ai.get("T0_in"))))
-            self._comp_table.setItem(row, 11, QTableWidgetItem(_fmt(ai.get("T0_out"))))
+            self._comp_table.setItem(row, 7,
+                                     QTableWidgetItem(_fmt(info.get("dp_rotation", 0.0))))
+            self._comp_table.setItem(row, 8, QTableWidgetItem(_fmt(ai.get("dp0"))))
+            self._comp_table.setItem(row, 9, QTableWidgetItem(_fmt(ai.get("T_in"))))
+            self._comp_table.setItem(row, 10, QTableWidgetItem(_fmt(ai.get("T_out"))))
+            self._comp_table.setItem(row, 11, QTableWidgetItem(_fmt(ai.get("T0_in"))))
+            self._comp_table.setItem(row, 12, QTableWidgetItem(_fmt(ai.get("T0_out"))))
 
     def set_aero(self, aero: dict | None) -> None:
         """挂载气动量后处理结果（compute_aero 输出），下次 set_results 使用。"""

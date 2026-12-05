@@ -72,6 +72,11 @@ class SteadySolver:
         self._t0_ref = fluid.temperature   # 网络参考总温（单一总温边界时更新）
         self._choked = set()               # 壅塞孔板 id
         self._q_local = {}                 # 元件当地体积流量缓存（结果装配用）
+        # 旋转效应：ω [rad/s] 由 network.rpm 换算；元件可选动态属性
+        # r_in/r_out [m]（到旋转轴距离）、coriolis_k [-]（科氏摩擦乘子
+        # 系数，None 视为 1.0）
+        self._omega = float(getattr(network, "rpm", 0.0)) * 2.0 * math.pi / 60.0
+        self._dp_rot = {}                  # 元件离心增压缓存（结果装配用）
 
     def _boundary_pressure(self, nid: str) -> float:
         """边界节点有效静压：总压边界用换算值，其余用节点静压。"""
@@ -99,7 +104,10 @@ class SteadySolver:
             raise ValueError("要求 inlet 压力高于 outlet")
 
         def residual(q: float) -> float:
-            return sum(c.pressure_drop(q, proxy) for c in path) - dp_total
+            rot = sum(self._rotation_head(c, rho) for c in path)
+            loss = sum(c.pressure_drop(q, proxy)
+                       * self._coriolis_multiplier(c, q) for c in path)
+            return loss - (dp_total + rot)
 
         # 可压缩：当地密度外层定点迭代（压降用当地 ρ 重估）
         self._setup_compressible()
@@ -293,7 +301,8 @@ class SteadySolver:
                                      node_pressures[comp.downstream], fluid)
             q = self._q_local.get(
                 comp.component_id, m / fluid.density if m else 0.0)
-            info = {"flow_rate": q, "mass_flow": m, "pressure_drop": dp}
+            info = {"flow_rate": q, "mass_flow": m, "pressure_drop": dp,
+                    "dp_rotation": self._dp_rot.get(comp.component_id, 0.0)}
             if hasattr(comp, "velocity"):
                 info["velocity"] = comp.velocity(abs(q))
             components[comp.component_id] = info
@@ -324,6 +333,41 @@ class SteadySolver:
         self._t0_ref = t0s[0] if len(t0s) == 1 else self.fluid.temperature
         self._choked = set()
         self._q_local = {}
+        self._dp_rot = {}
+
+    def _rotation_head(self, comp, rho: float) -> float:
+        """离心增压驱动贡献 [Pa]：½ρω²(r_dn² − r_up²)。
+
+        旋转流场静压沿半径增大（dp/dr = ρω²r），故 r_dn > r_up 的
+        外流获得有利驱动，内流为逆压项；与流向无关（体力势差）。
+        """
+        r_in = getattr(comp, "r_in", None)
+        r_out = getattr(comp, "r_out", None)
+        if self._omega == 0.0 or r_in is None or r_out is None or rho <= 0:
+            return 0.0
+        dp = 0.5 * rho * self._omega ** 2 * (r_out ** 2 - r_in ** 2)
+        self._dp_rot[comp.component_id] = dp
+        return dp
+
+    def _coriolis_multiplier(self, comp, q: float) -> float:
+        """科氏力摩擦乘子 M = 1 + k·Ro，Ro = ω·D_h/|w|。
+
+        旋转通道内科氏力驱动二次流，增强摩擦/换热；经验系数 k 由元件
+        属性 coriolis_k 给定（默认 1.0，Ro~0.2 时摩擦增 20%）。孔板类
+        不适用（Cd 已综合），D_h 缺失或零流量时返回 1。
+        """
+        k = getattr(comp, "coriolis_k", None)
+        k = 1.0 if k is None else k
+        if self._omega == 0.0 or k == 0:
+            return 1.0
+        d_h = getattr(comp, "hydraulic_diameter", None) \
+            or getattr(comp, "diameter", None)
+        if not d_h or hasattr(comp, "Cd") or not hasattr(comp, "velocity"):
+            return 1.0
+        w = comp.velocity(abs(q))
+        if w <= 0.0:
+            return 1.0
+        return 1.0 + abs(k) * self._omega * d_h / w
 
     def _local_density(self, p_avg: float, v: float, fluid) -> float:
         """当地密度 = p̄/(R·T)，T = T0 − v²/2cp（绝热）。"""
@@ -352,16 +396,19 @@ class SteadySolver:
         t1 = self._t0_ref
         for _ in range(3):
             rho1 = p1 / (r_gas * t1)
+            dp_rot = self._rotation_head(comp, rho1)
+            p1_eff = p1 + dp_rot
             v1 = abs(mdot) / (rho1 * comp.area) if mdot else 0.0
             t1 = max(self._t0_ref - v1 * v1 / (2.0 * fluid.cp), 30.0)
-            if ratio <= crit:
-                mdot = (comp.Cd * comp.area * p1
+            if p2 / p1_eff <= crit:
+                mdot = (comp.Cd * comp.area * p1_eff
                         * math.sqrt(gamma / r_gas / t1)
                         * crit ** ((gamma + 1.0) / (2.0 * (gamma - 1.0))))
                 self._choked.add(comp.component_id)
             else:
+                ratio = p2 / p1_eff
                 x = ratio ** (2.0 / gamma) - ratio ** ((gamma + 1.0) / gamma)
-                mdot = (comp.Cd * comp.area * p1
+                mdot = (comp.Cd * comp.area * p1_eff
                         * math.sqrt(2.0 * gamma / (r_gas * t1 * (gamma - 1.0))
                                     * x))
         rho1 = p1 / (r_gas * t1)
@@ -377,7 +424,27 @@ class SteadySolver:
         """
         dp = p_up - p_dn
         if not self._is_gas:
-            q = comp.flow_at(dp, fluid)
+            dp = p_up - p_dn
+            if self._omega == 0.0:
+                q = comp.flow_at(dp, fluid)  # 无旋转：精确一步
+            else:
+                dp_eff = dp + self._rotation_head(comp, fluid.density)
+                k = getattr(comp, "coriolis_k", None)
+                k = 1.0 if k is None else k
+                d_h = getattr(comp, "hydraulic_diameter", None) \
+                    or getattr(comp, "diameter", None)
+                # 乘子不适用（孔板 Cd 已综合）或被禁用：一步精确
+                if k == 0 or not d_h or hasattr(comp, "Cd"):
+                    q = comp.flow_at(dp_eff, fluid)
+                else:
+                    # M-w 耦合对 M 单调（w 随 M 降、C/w 随 M 增）：求根
+                    def g(m: float) -> float:
+                        qm = comp.flow_at(dp_eff / m, fluid)
+                        return m - 1.0 - k * self._omega * d_h \
+                            / comp.velocity(abs(qm))
+
+                    m_sol = brentq(g, 1.0, 1.0e7, xtol=1e-10, rtol=1e-12)
+                    q = comp.flow_at(dp_eff / m_sol, fluid)
             self._q_local[comp.component_id] = q  # 变物性 fluid_map 时密度≠参考
             return fluid.density * q
         if isinstance(comp, Orifice):
@@ -385,13 +452,30 @@ class SteadySolver:
         p_avg = 0.5 * (p_up + p_dn)
         rho = fluid.density
         q = 0.0
-        for _ in range(5):
-            q = comp.flow_at(dp, _DensityFluid(fluid, rho))
+        if self._omega == 0.0:
+            for _ in range(5):  # 无旋转：密度定点（乘子恒 1，无阻尼需要）
+                q = comp.flow_at(dp, _DensityFluid(fluid, rho))
+                v = comp.velocity(abs(q)) if hasattr(comp, "velocity") else 0.0
+                rho_new = self._local_density(p_avg, v, fluid)
+                if abs(rho_new - rho) <= 1e-4 * max(rho, 1e-12):
+                    rho = rho_new
+                    break
+                rho = 0.5 * rho + 0.5 * rho_new
+            self._q_local[comp.component_id] = q
+            return rho * q
+        for _ in range(8):  # 旋转：科氏乘子 M∝1/w 与流量耦合，阻尼防振荡
+            dp_eff = dp + self._rotation_head(comp, rho)
+            q_new = comp.flow_at(dp_eff / self._coriolis_multiplier(comp, q),
+                                 _DensityFluid(fluid, rho))
+            if abs(q_new - q) <= 1e-9 + 1e-6 * abs(q_new):
+                q = q_new
+                break
+            q = 0.5 * q + 0.5 * q_new
             v = comp.velocity(abs(q)) if hasattr(comp, "velocity") else 0.0
             rho_new = self._local_density(p_avg, v, fluid)
             if abs(rho_new - rho) <= 1e-4 * max(rho, 1e-12):
                 rho = rho_new
-                break
+                continue
             rho = 0.5 * rho + 0.5 * rho_new
         self._q_local[comp.component_id] = q
         return rho * q

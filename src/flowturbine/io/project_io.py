@@ -72,6 +72,7 @@ def save_project(network: Network, fluid: Fluid, path: str) -> None:
         "version": _VERSION,
         "fluid": {"name": fluid.name, "temperature": fluid.temperature,
                   "pressure": getattr(fluid, "pressure", 101325.0)},
+        "rpm": getattr(network, "rpm", 0.0),
         "nodes": {nid: dict(props) for nid, props in network.nodes.items()},
         "components": [],
     }
@@ -91,6 +92,9 @@ def save_project(network: Network, fluid: Fluid, path: str) -> None:
             "upstream": comp.upstream,
             "downstream": comp.downstream,
             "params": params,
+            "rotation": {k: getattr(comp, k) for k in
+                         ("r_in", "r_out", "coriolis_k")
+                         if getattr(comp, k, None) is not None},
         })
 
     with open(path, "w", encoding="utf-8") as f:
@@ -126,4 +130,7 @@ def load_project(path: str) -> tuple[Network, Fluid]:
                             f"{sorted(unknown)}")
         net.add_component(cls(item["component_id"], item["upstream"],
                               item["downstream"], **params))
+        for key, value in item.get("rotation", {}).items():
+            setattr(net.components[item["component_id"]], key, value)
+    net.rpm = float(data.get("rpm", 0.0))
     return net, fluid
