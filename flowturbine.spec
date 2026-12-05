@@ -46,5 +46,5 @@ exe = EXE(
     upx=False,
     runtime_tmpdir=None,
     console=False,  # GUI 程序，Windows 下不弹控制台
-    icon=None,
+    icon="src/flowturbine/gui/assets/icon.ico",  # exe 文件与任务栏图标
 )
