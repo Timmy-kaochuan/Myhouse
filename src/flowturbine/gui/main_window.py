@@ -5,10 +5,14 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QBrush, QColor
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QLabel,
+    QListWidget,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -18,11 +22,13 @@ from PySide6.QtWidgets import (
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
+    QVBoxLayout,
 )
 
 from flowturbine.core.aero import compute_aero, is_gas
 from flowturbine.core.solver.steady import SteadySolver
 from flowturbine.core.thermal.solver import ThermalSolver
+from flowturbine.core.topology_lint import lint_network
 from flowturbine.gui.document import ProjectDocument
 from flowturbine.gui.widgets.property_panel import (
     PropertyPanel,
@@ -58,6 +64,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("FlowTurbine")
         self.resize(1280, 840)
 
+        self._last_results = None  # 最近一次求解结果（供模型树状态标记）
         self._doc = ProjectDocument(self)
         self._doc.changed.connect(self._on_doc_changed)
 
@@ -157,6 +164,17 @@ class MainWindow(QMainWindow):
 
         tb.addAction(act("删除选中", self._action_delete))
         tb.addAction(act("自动布局", self._canvas.auto_layout))
+        snap_act = QAction("栅格吸附", self)
+        snap_act.setCheckable(True)
+        snap_act.setChecked(True)
+        snap_act.toggled.connect(self._canvas.set_grid_snap)
+        tb.addAction(snap_act)
+        tb.addAction(act("拓扑校验", self._action_lint,
+                         style.standardIcon(
+                             QStyle.StandardPixmap.SP_DialogApplyButton)))
+        tb.addAction(act("导出CSV", self._action_export_csv,
+                         style.standardIcon(
+                             QStyle.StandardPixmap.SP_DriveHDIcon)))
         tb.addSeparator()
         tb.addAction(act("工质设置", self._action_fluid))
         run_act = act("运行仿真", lambda: self._action_run(),
@@ -206,6 +224,12 @@ class MainWindow(QMainWindow):
         m_run = self.menuBar().addMenu("仿真(&S)")
         act_fluid = m_run.addAction("工质设置…(&F)")
         act_fluid.triggered.connect(self._action_fluid)
+        m_lint = m_run.addAction("拓扑校验(&L)")
+        m_lint.setShortcut("Ctrl+K")
+        m_lint.triggered.connect(self._action_lint)
+        m_export = m_run.addAction("导出结果 CSV(&E)…")
+        m_export.setShortcut("Ctrl+E")
+        m_export.triggered.connect(self._action_export_csv)
         m_run.addSeparator()
         act_solve = m_run.addAction("运行稳态仿真(&R)")
         act_solve.setShortcut("F5")
@@ -226,7 +250,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 视图刷新
 
     def _on_doc_changed(self) -> None:
-        """文档变更：重建元件树、更新标题与状态栏。"""
+        """文档变更：模型失效，清除旧结果标记，重建元件树。"""
+        self._last_results = None
         self._rebuild_tree()
         title = "FlowTurbine"
         if self._doc.path:
@@ -246,35 +271,82 @@ class MainWindow(QMainWindow):
         current_data = current.data(0, Qt.ItemDataRole.UserRole) if current else None
         tree.blockSignals(True)
         tree.clear()
+
+        results = self._last_results
+        comps_res = (results or {}).get("components", {})
+        choked = set((results or {}).get("choked", []))
+
         nodes_root = QTreeWidgetItem(["节点", ""])
-        comps_root = QTreeWidgetItem(["元件", ""])
         for nid, props in self._doc.network.nodes.items():
             tags = []
             if props.get("pressure") is not None:
                 tags.append("P")
+            if props.get("total_pressure") is not None:
+                tags.append("P0")
             if props.get("inflow") is not None:
                 tags.append("Q")
+            if props.get("locked"):
+                tags.append("锁")
             child = QTreeWidgetItem([nid, "/".join(tags)])
             child.setData(0, Qt.ItemDataRole.UserRole, ("node", nid))
             nodes_root.addChild(child)
+
+        comps_root = QTreeWidgetItem(["元件", ""])
+        groups: dict[str, list] = {}
         for cid, comp in self._doc.network.components.items():
-            child = QTreeWidgetItem([cid, type(comp).__name__])
-            child.setData(0, Qt.ItemDataRole.UserRole, ("component", cid))
-            comps_root.addChild(child)
+            groups.setdefault(type(comp).__name__, []).append(cid)
+        for type_name, cids in groups.items():
+            header = QTreeWidgetItem(
+                [f"{type_name} ({len(cids)})", ""])
+            header.setFirstColumnSpanned(True)
+            comps_root.addChild(header)
+            for cid in cids:
+                marks, brush = self._comp_marks(
+                    cid, self._doc.network.components[cid],
+                    comps_res, choked)
+                child = QTreeWidgetItem([cid + marks, type_name])
+                child.setData(0, Qt.ItemDataRole.UserRole,
+                              ("component", cid))
+                if brush is not None:
+                    child.setForeground(0, brush)
+                header.addChild(child)
         tree.addTopLevelItem(nodes_root)
         tree.addTopLevelItem(comps_root)
         nodes_root.setExpanded(True)
         comps_root.setExpanded(True)
         # 保留重建前的选中对象（按存储的 kind/id 匹配）
         if current_data is not None:
-            for i in range(tree.topLevelItemCount()):
-                root = tree.topLevelItem(i)
-                for j in range(root.childCount()):
-                    child = root.child(j)
-                    if child.data(0, Qt.ItemDataRole.UserRole) == current_data:
-                        tree.setCurrentItem(child)
-                        break
+            match = self._find_tree_item(current_data)
+            if match is not None:
+                tree.setCurrentItem(match)
         tree.blockSignals(False)
+
+    @staticmethod
+    def _comp_marks(cid: str, comp, comps_res: dict, choked: set):
+        """模型树元件状态标记：倒灌（红）/壅塞（橙）/占位几何（琥珀）。"""
+        info = comps_res.get(cid, {})
+        q = info.get("flow_rate")
+        if q is not None and q < 0:
+            return " ⇄倒灌", QBrush(QColor("#DC2626"))
+        if cid in choked:
+            return " ⚠壅塞", QBrush(QColor("#EA580C"))
+        if (type(comp).__name__ == "RibbedChannel"
+                and getattr(comp, "hydraulic_diameter", None) == 1.0
+                and getattr(comp, "area", None) == 1.0):
+            return " ⚠占位", QBrush(QColor("#D97706"))
+        return "", None
+
+    def _find_tree_item(self, data):
+        """按 (kind, id) 递归查找树节点（分组头下钻两层以上）。"""
+        stack = [self._tree.topLevelItem(i)
+                 for i in range(self._tree.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            if item.data(0, Qt.ItemDataRole.UserRole) == data:
+                return item
+            stack.extend(item.child(i)
+                         for i in range(item.childCount()))
+        return None
 
     def _on_tree_selection(self) -> None:
         item = self._tree.currentItem()
@@ -290,13 +362,9 @@ class MainWindow(QMainWindow):
 
     def _on_canvas_selection(self, kind: str, obj_id: str) -> None:
         """画布选中 -> 树选中（进而联动属性面板）。"""
-        for i in range(self._tree.topLevelItemCount()):
-            root = self._tree.topLevelItem(i)
-            for j in range(root.childCount()):
-                child = root.child(j)
-                if child.data(0, Qt.ItemDataRole.UserRole) == (kind, obj_id):
-                    self._tree.setCurrentItem(child)
-                    return
+        item = self._find_tree_item((kind, obj_id))
+        if item is not None:
+            self._tree.setCurrentItem(item)
 
     def _on_canvas_blank(self) -> None:
         """点击画布空白：取消选中，属性面板回到概览。"""
@@ -430,6 +498,53 @@ class MainWindow(QMainWindow):
         self._prop_dock.raise_()
         self._property.show_fluid()
 
+    def _action_lint(self) -> None:
+        """拓扑校验：悬空节点/死腔/边界冲突/占位几何等，双击跳转。"""
+        issues = lint_network(self._doc.network)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("拓扑校验")
+        layout = QVBoxLayout(dlg)
+        if issues:
+            layout.addWidget(QLabel(
+                f"发现 {len(issues)} 个问题（双击条目跳转到对象）："))
+        else:
+            layout.addWidget(QLabel("校验通过：未发现问题。"))
+        lst = QListWidget()
+        lst.setMinimumSize(560, 320)
+        for issue in issues:
+            icon = "⛔" if issue["level"] == "error" else "⚠"
+            lst.addItem(f"{icon} [{issue['kind']}] {issue['message']}")
+            lst.item(lst.count() - 1).setData(
+                Qt.ItemDataRole.UserRole, issue["target"])
+        lst.itemDoubleClicked.connect(
+            lambda item: self._jump_to(
+                item.data(Qt.ItemDataRole.UserRole)))
+        layout.addWidget(lst)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
+
+    def _jump_to(self, target: str | None) -> None:
+        """校验结果跳转：选中树/画布/属性面板中的目标对象。"""
+        if target is None:
+            return
+        kind = "node" if target in self._doc.network.nodes else "component"
+        if kind == "node":
+            self._property.show_node(target)
+        else:
+            self._property.show_component(target)
+        self._canvas.sync_selection(kind, target)
+        self._on_canvas_selection(kind, target)
+
+    def _action_export_csv(self) -> None:
+        """导出仿真结果 CSV；未求解时仅提示。"""
+        if self._last_results is None:
+            self.statusBar().showMessage("暂无结果可导出，请先运行仿真。")
+            return
+        self._results.export_csv()
+
     def _action_run(self, quiet: bool = False) -> None:
         """运行稳态仿真；quiet=True 时不弹错误对话框（供测试使用）。"""
         try:
@@ -475,6 +590,8 @@ class MainWindow(QMainWindow):
         self._canvas.set_results(results, node_t,
                                  density=self._doc.fluid.density,
                                  aero=aero)
+        self._last_results = results  # 供模型树状态标记（倒灌/壅塞）
+        self._rebuild_tree()
         state = "收敛" if results["converged"] else "未收敛"
         unit = "kg/s" if results.get("compressible") else "m³/s"
         extra = ""

@@ -1,0 +1,192 @@
+"""GUI 新特性测试：拓扑校验、模型树分组与状态标记、CSV 导出、节点锁定/栅格吸附。"""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtWidgets import QApplication
+
+from flowturbine.core.network import Network
+from flowturbine.core.topology_lint import lint_network
+from flowturbine.gui.widgets.property_panel import default_component_params
+from flowturbine.io.project_io import COMPONENT_TYPES
+
+# ------------------------------------------------------------ 拓扑校验
+
+def _net(**nodes) -> Network:
+    net = Network()
+    for nid, props in nodes.items():
+        net.add_node(nid, **props)
+    return net
+
+
+def _add(net, type_name, cid, up, dn):
+    cls = COMPONENT_TYPES[type_name]
+    net.add_component(cls(cid, up, dn, **default_component_params(cls)))
+
+
+def test_lint_self_loop():
+    net = _net(A={})
+    _add(net, "Pipe", "P1", "A", "A")
+    kinds = {i["kind"] for i in lint_network(net)}
+    assert "self_loop" in kinds
+
+
+def test_lint_dangling_and_dead_end():
+    net = _net(A={"pressure": 300000.0}, B={}, C={})
+    _add(net, "Pipe", "P1", "A", "B")
+    _add(net, "Pipe", "P2", "B", "C")
+    _add(net, "Pipe", "P3", "C", "B")  # C 变双连；A-C?——构造悬空 D
+    net.add_node("D")  # 悬空：无元件相连
+    kinds = {i["kind"] for i in lint_network(net)}
+    assert "dangling" in kinds
+    assert "dead_end" not in kinds  # B/C 均为双连，无死腔
+    net2 = _net(A={"pressure": 300000.0}, B={})
+    _add(net2, "Pipe", "P1", "A", "B")  # B 单连非边界 -> 死腔
+    assert "dead_end" in {i["kind"] for i in lint_network(net2)}
+
+
+def test_lint_bc_conflict_and_multi_t0():
+    net = _net(A={"pressure": 1e5, "total_pressure": 1.2e5,
+                  "total_temperature": 800.0},
+               B={"total_temperature": 900.0}, C={})
+    _add(net, "Pipe", "P1", "A", "C")
+    _add(net, "Pipe", "P2", "B", "C")
+    kinds = {i["kind"] for i in lint_network(net)}
+    assert "bc_conflict" in kinds
+    assert "multi_t0" in kinds
+
+
+def test_lint_no_boundary_and_placeholder():
+    net = _net(A={}, B={})
+    _add(net, "Pipe", "P1", "A", "B")
+    assert "no_boundary" in {i["kind"] for i in lint_network(net)}
+    net2 = _net(A={"pressure": 3e5}, B={"pressure": 1e5})
+    _add(net2, "RibbedChannel", "RC1", "A", "B")  # 默认占位 Dh=1/A=1
+    assert "placeholder_geometry" in {i["kind"] for i in lint_network(net2)}
+
+
+# ------------------------------------------------------------ GUI
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture()
+def window(qapp):
+    from flowturbine.gui.main_window import MainWindow
+
+    win = MainWindow()
+    yield win
+    win.close()
+
+
+def _tree_texts(window):
+    texts = []
+    stack = [window._tree.topLevelItem(i)
+             for i in range(window._tree.topLevelItemCount())]
+    while stack:
+        item = stack.pop()
+        texts.append(item.text(0))
+        stack.extend(item.child(i) for i in range(item.childCount()))
+    return texts
+
+
+def test_tree_groups_and_marks(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    window._doc.mark_dirty()
+    window._action_add_component("Pipe")
+    net.components["P-001"].downstream = "B"  # 直接连到 B
+    # 模拟求解结果：倒灌标记
+    window._last_results = {"components": {"P-001": {"flow_rate": -0.02}},
+                            "choked": []}
+    window._rebuild_tree()
+    texts = _tree_texts(window)
+    assert any(t.startswith("Pipe (") for t in texts)  # 按类型分组
+    assert "P-001 ⇄倒灌" in texts
+    window._last_results = None
+    window._rebuild_tree()
+    assert "P-001 ⇄倒灌" not in _tree_texts(window)
+
+
+def test_tree_recursive_selection_sync(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    window._doc.mark_dirty()
+    window._action_add_component("Pipe")
+    net.components["P-001"].downstream = "B"
+    window._doc.mark_dirty()
+    # 树 -> 属性面板（分组头下的元件）
+    item = window._find_tree_item(("component", "P-001"))
+    assert item is not None
+    window._tree.setCurrentItem(item)
+    assert window._property._comp.component_id == "P-001"
+    # 画布 -> 树
+    window._on_canvas_selection("component", "P-001")
+    assert window._tree.currentItem() is item
+
+
+def test_export_csv(window, tmp_path):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    _add(net, "Pipe", "P1", "A", "B")
+    window._last_results = {"components": {"P1": {"flow_rate": 0.01,
+                                                  "mass_flow": 0.012}},
+                            "node_pressures": {"A": 299999.0, "B": 286000.0},
+                            "converged": True, "iterations": 5,
+                            "residual": 1e-12}
+    window._results.set_results(window._last_results, net)
+    out = tmp_path / "r.csv"
+    assert window._results.export_csv(str(out)) == str(out)
+    text = out.read_text(encoding="utf-8-sig")
+    assert "# 节点气动参数" in text and "# 元件气动参数" in text
+    assert "A" in text and "P1" in text
+    assert window._results.export_csv(str(out))  # 二次导出覆盖成功
+
+
+def test_lock_and_grid_snap(window):
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    _add(net, "Pipe", "P1", "A", "B")
+    window._doc.mark_dirty()
+    canvas = window._canvas
+    item_a = canvas._node_items["A"]
+    # 栅格吸附：拖动落点取整到 10 px
+    item_a.setPos(123, 47)
+    canvas.commit_node_position(item_a)
+    assert net.nodes["A"]["x"] == 120
+    assert net.nodes["A"]["y"] == 50
+    # 锁定：自动布局保留位置（其余节点重新布局）；文档重建后取新图元
+    net.nodes["A"]["locked"] = True
+    canvas.auto_layout()
+    assert net.nodes["A"]["x"] == 120
+    assert net.nodes["A"]["y"] == 50
+    assert net.nodes["B"].get("x") != 120  # B 被重新布局
+    # 锁定节点禁用拖动（重建后的新图元）
+    item_a = canvas._node_items["A"]
+    item_b = canvas._node_items["B"]
+    movable = item_a.GraphicsItemFlag.ItemIsMovable
+    assert not (item_a.flags() & movable)
+    assert item_b.flags() & movable
+
+
+def test_lock_persist_roundtrip(window, tmp_path):
+    from flowturbine.io.project_io import load_project, save_project
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000, x=10.0, y=20.0, locked=True)
+    path = str(tmp_path / "p.json")
+    save_project(net, window._doc.fluid, path)
+    net2, _fluid = load_project(path)
+    assert net2.nodes["A"].get("locked") is True
+    assert net2.nodes["A"]["x"] == 10.0

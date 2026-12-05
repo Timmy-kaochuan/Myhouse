@@ -145,6 +145,14 @@ class PropertyPanel(QWidget):
 
     # ------------------------------------------------------------ 节点
 
+    def _set_node_lock(self, node_id: str, on: bool) -> None:
+        """锁定节点位置：拖动禁用、自动布局跳过（随工程文件持久化）。"""
+        props = self._doc.network.nodes.get(node_id)
+        if props is None:
+            return
+        props["locked"] = bool(on)
+        self._doc.mark_dirty()
+
     def show_node(self, node_id: str) -> None:
         self._clear()
         self._node_id = node_id
@@ -173,6 +181,11 @@ class PropertyPanel(QWidget):
         if props.get("inflow") is not None:
             self._edit_inflow.setText(f"{props['inflow']:.6g}")
         form.addRow("外部注入 [m³/s]", self._edit_inflow)
+        chk_lock = QCheckBox("锁定位置（拖动禁用，自动布局跳过）")
+        chk_lock.setChecked(bool(props.get("locked")))
+        chk_lock.toggled.connect(
+            lambda on, nid=node_id: self._set_node_lock(nid, on))
+        form.addRow("", chk_lock)
         note = QLabel("inflow 正值 = 注入源，负值 = 需求/分流（体积流量）。"
                       "总压边界与静压边界二选一（同时填写时静压优先）；"
                       "总温边界作进口总温（单一总温源时生效）。")

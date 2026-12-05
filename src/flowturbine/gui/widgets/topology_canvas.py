@@ -117,6 +117,10 @@ class NodeItem(QGraphicsEllipseItem):
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
                       | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
                       | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
+        if props.get("locked"):  # 锁定节点：禁用拖动（位置受保护）
+            self.setFlags(self.flags()
+                          & ~QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
+            self.setToolTip(self.toolTip() + "\n（已锁定）")
         self.setZValue(3)
         label = QGraphicsSimpleTextItem(node_id, self)
         label.setPos(-label.boundingRect().width() / 2, _RADIUS + 2)
@@ -462,6 +466,7 @@ class TopologyCanvas(QGraphicsView):
     def __init__(self, doc, parent=None) -> None:
         super().__init__(parent)
         self._doc = doc
+        self._grid_snap = True  # 栅格吸附（工具栏可切换）
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -585,19 +590,28 @@ class TopologyCanvas(QGraphicsView):
                 if item is not None:
                     item.update_line()
 
+    def set_grid_snap(self, enabled: bool) -> None:
+        """栅格吸附开关（10 px 网格，拖动落点取整）。"""
+        self._grid_snap = bool(enabled)
+
     def commit_node_position(self, node_item: NodeItem) -> None:
         """拖动结束：把节点位置写回文档并标脏（触发重建）。"""
         props = self._doc.network.nodes.get(node_item.node_id)
         if props is None:
             return
         x, y = node_item.pos().x(), node_item.pos().y()
+        if self._grid_snap:  # 10 px 栅格取整，画布整洁可对齐
+            x, y = round(x / 10) * 10, round(y / 10) * 10
+            node_item.setPos(x, y)
         if props.get("x") != x or props.get("y") != y:
             props["x"], props["y"] = x, y
             self._doc.mark_dirty()
 
     def auto_layout(self) -> None:
-        """清除所有节点坐标，触发自动圆环布局。"""
+        """清除节点坐标触发自动圆环布局；锁定节点保留位置。"""
         for props in self._doc.network.nodes.values():
+            if props.get("locked"):
+                continue
             props.pop("x", None)
             props.pop("y", None)
         self._doc.mark_dirty()

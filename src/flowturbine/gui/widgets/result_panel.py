@@ -1,8 +1,11 @@
-"""结果面板：稳态求解结果的表格展示（节点压力 + 元件结果）。"""
+"""结果面板：稳态求解结果的表格展示（节点压力 + 元件结果）+ CSV 导出。"""
+
+import csv
 
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFileDialog,
     QHeaderView,
     QLabel,
     QTableWidget,
@@ -111,3 +114,29 @@ class ResultPanel(QWidget):
     def set_aero(self, aero: dict | None) -> None:
         """挂载气动量后处理结果（compute_aero 输出），下次 set_results 使用。"""
         self._aero = aero
+
+    def export_csv(self, path: str | None = None) -> str | None:
+        """导出结果表为 CSV（节点 + 元件两段，UTF-8 BOM 兼容 Excel）。
+
+        path=None 弹保存对话框；返回写入路径（取消则 None）。
+        """
+        if self._node_table.rowCount() == 0:
+            return None
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "导出结果 CSV", "results.csv", "CSV (*.csv)")
+            if not path:
+                return None
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            for table, title in ((self._node_table, "节点气动参数"),
+                                 (self._comp_table, "元件气动参数")):
+                writer.writerow([f"# {title}"])
+                writer.writerow([table.horizontalHeaderItem(c).text()
+                                 for c in range(table.columnCount())])
+                for r in range(table.rowCount()):
+                    writer.writerow([
+                        table.item(r, c).text() if table.item(r, c) else ""
+                        for c in range(table.columnCount())])
+                writer.writerow([])
+        return path
