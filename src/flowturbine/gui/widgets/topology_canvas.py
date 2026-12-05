@@ -2,7 +2,9 @@
 
 - 节点为圆形图元，可拖动；拖动落点写回 net.nodes[nid]["x"/"y"]，
   随工程文件一并持久化（solver 忽略未知键，无损往返）。
-- 元件为带类型的连线，按元件类型着色，支持点选。
+- 元件按物理功能绘制符号（弯头=弯弧、阀门=蝶阀形、泵=泵壳等，
+  P&ID 惯例），连线上绘制 upstream -> downstream 流向箭头，
+  支持点选。
 - 与元件树/属性面板双向联动：画布选中 -> 树/属性面板；树选中 -> 画布高亮。
 - 无坐标的节点自动做圆环布局。
 """
@@ -10,12 +12,19 @@
 import inspect
 import math
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
-    QGraphicsLineItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
@@ -115,8 +124,13 @@ class NodeItem(QGraphicsEllipseItem):
         self.canvas.commit_node_position(self)
 
 
-class ComponentItem(QGraphicsLineItem):
-    """元件图元：连接两端节点的着色线段 + 标签，可选中。"""
+class ComponentItem(QGraphicsItem):
+    """元件图元：连线 + 流向箭头 + 按类型绘制的功能符号，可选中。
+
+    符号画在连线中点、随连线方向旋转（局部坐标 +x = 流动方向）。
+    """
+
+    _GLYPH_HALF = 20  # 符号在流动方向上的最大半长 [px]
 
     def __init__(self, canvas: "TopologyCanvas", comp,
                  up_item: NodeItem, down_item: NodeItem) -> None:
@@ -130,23 +144,171 @@ class ComponentItem(QGraphicsLineItem):
         self.setZValue(1)
         self.setToolTip(_comp_tooltip(comp))
         self.label = QGraphicsSimpleTextItem(comp.component_id, self)
-        self.apply_selected_style(False)
+        self.label.setBrush(QBrush(QColor(
+            _TYPE_COLORS.get(self.type_name, "#37474F"))))
         self.update_line()
 
     def apply_selected_style(self, selected: bool) -> None:
-        color = _HIGHLIGHT if selected else QColor(
-            _TYPE_COLORS.get(self.type_name, "#37474F"))
-        self.setPen(QPen(color, 4 if selected else 2.5,
-                         Qt.PenStyle.DashLine if selected else Qt.PenStyle.SolidLine))
+        color = (_HIGHLIGHT if selected
+                 else QColor(_TYPE_COLORS.get(self.type_name, "#37474F")))
         self.label.setBrush(QBrush(color))
+        self.update()
+
+    def _pen(self, color: QColor, width: float) -> QPen:
+        pen = QPen(color, width, Qt.PenStyle.DashLine if self.isSelected()
+                   else Qt.PenStyle.SolidLine)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        return pen
+
+    # ------------------------------------------------------------ 几何
 
     def update_line(self) -> None:
-        self.setLine(self.up_item.pos().x(), self.up_item.pos().y(),
-                     self.down_item.pos().x(), self.down_item.pos().y())
-        self.label.setPos(
-            (self.up_item.pos().x() + self.down_item.pos().x()) / 2
-            - self.label.boundingRect().width() / 2,
-            (self.up_item.pos().y() + self.down_item.pos().y()) / 2 - 20)
+        self.prepareGeometryChange()
+        mid_x = (self.up_item.pos().x() + self.down_item.pos().x()) / 2
+        mid_y = (self.up_item.pos().y() + self.down_item.pos().y()) / 2
+        self.label.setPos(mid_x - self.label.boundingRect().width() / 2,
+                          mid_y - 20)
+        self.update()
+
+    def boundingRect(self) -> QRectF:
+        p1, p2 = self.up_item.pos(), self.down_item.pos()
+        return QRectF(p1, p2).normalized().adjusted(-24, -38, 24, 20)
+
+    def shape(self) -> QPainterPath:
+        p1, p2 = self.up_item.pos(), self.down_item.pos()
+        path = QPainterPath(p1)
+        path.lineTo(p2)
+        stroker = QPainterPathStroker()
+        stroker.setWidth(18)
+        outline = stroker.createStroke(path)
+        mid = QPointF((p1.x() + p2.x()) / 2, (p1.y() + p2.y()) / 2)
+        outline.addRect(mid.x() - 22, mid.y() - 22, 44, 44)
+        return outline
+
+    # ------------------------------------------------------------ 绘制
+
+    def paint(self, painter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = (_HIGHLIGHT if self.isSelected()
+                 else QColor(_TYPE_COLORS.get(self.type_name, "#37474F")))
+        p1, p2 = self.up_item.pos(), self.down_item.pos()
+
+        # 主连线
+        painter.setPen(self._pen(color, 2.5))
+        painter.drawLine(p1, p2)
+        # 流向箭头（upstream -> downstream）
+        self._draw_flow_arrows(painter, p1, p2, color)
+        # 功能符号（连线中点，随连线方向旋转）
+        painter.save()
+        painter.translate((p1.x() + p2.x()) / 2, (p1.y() + p2.y()) / 2)
+        painter.rotate(math.degrees(math.atan2(
+            p2.y() - p1.y(), p2.x() - p1.x())))
+        self._draw_glyph(painter, color)
+        painter.restore()
+
+    def _draw_flow_arrows(self, painter, p1, p2, color) -> None:
+        dx, dy = p2.x() - p1.x(), p2.y() - p1.y()
+        length = math.hypot(dx, dy)
+        if length < 28:
+            return
+        ux, uy = dx / length, dy / length
+        fracs = []
+        if length >= 28:  # 末端箭头（贴下游节点，任何长度都画）
+            fracs.append((length - 13) / length)
+        if length >= 2 * (self._GLYPH_HALF + 24):  # 长连线中部再补一支
+            fracs.append(0.3)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        for frac in fracs:
+            cx, cy = p1.x() + dx * frac, p1.y() + dy * frac
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx + ux * 7, cy + uy * 7),
+                QPointF(cx - ux * 4 - uy * 5, cy - uy * 4 + ux * 5),
+                QPointF(cx - ux * 4 + uy * 5, cy - uy * 4 - ux * 5),
+            ]))
+
+    def _draw_glyph(self, painter, color) -> None:
+        t = self.type_name
+        painter.setPen(self._pen(color, 2.2))
+        if t == "Pipe":
+            return
+        if t == "RibbedChannel":
+            # 肋化通道：圆角矩形 + 肋位刻线
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawRoundedRect(QRectF(-18, -7, 36, 14), 3, 3)
+            for x in (-12, -4, 4, 12):
+                painter.drawLine(QPointF(x, -4), QPointF(x, 4))
+        elif t == "Valve":
+            # 阀门：蝶阀对三角
+            painter.setBrush(QBrush(color))
+            painter.drawPolygon(QPolygonF([
+                QPointF(-16, -8), QPointF(-16, 8), QPointF(0, 0)]))
+            painter.drawPolygon(QPolygonF([
+                QPointF(16, -8), QPointF(16, 8), QPointF(0, 0)]))
+        elif t == "Pump":
+            # 泵：泵壳圆 + 指向流动方向的叶轮三角
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawEllipse(QPointF(0, 0), 11, 11)
+            painter.setBrush(QBrush(color))
+            painter.drawPolygon(QPolygonF([
+                QPointF(9, 0), QPointF(-3, -6), QPointF(-3, 6)]))
+        elif t == "Orifice":
+            # 孔板：中间收口的两道横挡
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawRect(QRectF(-6, -9, 12, 18))
+            painter.setPen(self._pen(color, 3))
+            painter.drawLine(QPointF(-6, -9), QPointF(-6, 9))
+            painter.drawLine(QPointF(6, -9), QPointF(6, 9))
+        elif t == "Elbow":
+            # 弯头：弯弧（弯曲角跟随元件 angle 参数）+ 出口箭头
+            angle = getattr(self.comp, "angle", 90.0)
+            sweep = math.radians(max(10.0, min(angle, 180.0)))
+            radius = 15.0
+            steps = 18
+            path = QPainterPath(QPointF(-radius, 0))
+            for i in range(1, steps + 1):
+                theta = math.pi - sweep * i / steps
+                path.lineTo(QPointF(radius * math.cos(theta),
+                                    -radius * math.sin(theta)))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            tip = path.currentPosition()
+            tangent = QPointF(math.sin(sweep), -math.cos(sweep))
+            painter.setBrush(QBrush(color))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPolygon(QPolygonF([
+                tip + tangent * 8,
+                tip - tangent * 3 + QPointF(tangent.y(), -tangent.x()) * 5,
+                tip - tangent * 3 - QPointF(tangent.y(), -tangent.x()) * 5,
+            ]))
+        elif t == "Tee":
+            # 三通：向上支管
+            painter.drawLine(QPointF(0, 6), QPointF(0, -14))
+            painter.drawLine(QPointF(-6, -14), QPointF(6, -14))
+        elif t == "Reducer":
+            # 变径管：梯形收口（扩径时反向）
+            du = getattr(self.comp, "d_upstream", None)
+            dd = getattr(self.comp, "d_ref", None)
+            shrink = du is None or dd is None or du >= dd
+            big, small = (10, 5) if shrink else (5, 10)
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawPolygon(QPolygonF([
+                QPointF(-18, -big), QPointF(-18, big),
+                QPointF(18, small), QPointF(18, -small)]))
+        elif t == "Entrance":
+            # 入口：上游法兰 + 喇叭收口（流体自容器进入）
+            painter.drawLine(QPointF(-18, -10), QPointF(-18, 10))
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawPolygon(QPolygonF([
+                QPointF(-18, -10), QPointF(-4, -4),
+                QPointF(-4, 4), QPointF(-18, 10)]))
+        elif t == "Exit":
+            # 出口：下游法兰 + 喇叭开口（排入容器）
+            painter.drawLine(QPointF(18, -10), QPointF(18, 10))
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawPolygon(QPolygonF([
+                QPointF(4, -4), QPointF(18, -10),
+                QPointF(18, 10), QPointF(4, 4)]))
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
