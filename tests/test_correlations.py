@@ -153,11 +153,11 @@ def test_validate_rejects_bad_sets():
 # ---------------------------------------------------------------- combaero 对拍
 
 try:
-    import combaero.cooling as _combaero_cooling
+    import combaero as _combaero
 except ImportError:
-    _combaero_cooling = None
+    _combaero = None
 
-combaero_skip = pytest.mark.skipif(_combaero_cooling is None,
+combaero_skip = pytest.mark.skipif(_combaero is None,
                                    reason="对拍基准需安装 combaero")
 
 
@@ -165,31 +165,29 @@ combaero_skip = pytest.mark.skipif(_combaero_cooling is None,
 @pytest.mark.parametrize("re", [1e4, 2e4, 4e4, 6e4])
 def test_benchmark_han1988_vs_combaero(re):
     """同公式同系数：自研 evaluate_rib 应与 combaero evaluate_rib 严格一致。"""
-    geom = _combaero_cooling.RibGeometry()
+    geom = _combaero.RibGeometry()
     geom.e_D = 0.0625
     geom.p_e = 10.0
     geom.W_H = 1.0
     geom.alpha_deg = 90.0
-    ref = _combaero_cooling.evaluate_rib(
-        _combaero_cooling.han_1988_orthogonal(), geom, re)
+    ref = _combaero.evaluate_rib(_combaero.han_1988_orthogonal(), geom, re)
     ours = evaluate_rib(han_1988_orthogonal(), 0.0625, 10.0, 1.0, 90.0, re)
     assert ours.f == pytest.approx(ref.f, rel=1e-10)
     assert ours.G == pytest.approx(ref.G, rel=1e-10)
-    assert ours.St == pytest.approx(ref.St, rel=1e-10)
+    assert ours.St == pytest.approx(ref.St_r, rel=1e-10)
     assert ours.e_plus == pytest.approx(ref.e_plus, rel=1e-10)
 
 
 @combaero_skip
 @pytest.mark.parametrize("re", [3e4, 1e5, 4e5])
 def test_benchmark_rallabandi_vs_combaero(re):
-    geom = _combaero_cooling.RibGeometry()
+    geom = _combaero.RibGeometry()
     geom.e_D = 0.15
     geom.p_e = 8.0
     geom.W_H = 1.0
     geom.alpha_deg = 45.0
-    ref = _combaero_cooling.evaluate_rib(
-        _combaero_cooling.rallabandi_2009_high_re(), geom, re)
+    ref = _combaero.evaluate_rib(_combaero.rallabandi_2009_high_re(), geom, re)
     ours = evaluate_rib(rallabandi_2009_high_re(), 0.15, 8.0, 1.0, 45.0, re)
     assert ours.f == pytest.approx(ref.f, rel=1e-10)
     assert ours.G == pytest.approx(ref.G, rel=1e-10)
-    assert ours.St == pytest.approx(ref.St, rel=1e-10)
+    assert ours.St == pytest.approx(ref.St_r, rel=1e-10)
