@@ -1,7 +1,7 @@
 /* FlowTurbine 在线演示前端：Pyodide 加载 + 结果渲染 + 拓扑图 */
 
 const PYODIDE_VERSION = "0.28.3";
-const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
+const INDEX_URL = "pyodide/";  // 运行时与 numpy/scipy 已全量本地化，不依赖外部 CDN
 const WHEELS = [
   "flowturbine-0.1.0-py3-none-any.whl",
   "fluids-1.3.0-py3-none-any.whl",
@@ -106,7 +106,7 @@ async function boot() {
   if (booting || pyodide) return;
   booting = true;
   try {
-    setStatus("下载 Pyodide 运行时（首次约 10 MB）…", true);
+    setStatus("加载本地 Pyodide 运行时 …", true);
     pyodide = await loadPyodide({ indexURL: INDEX_URL });
     pyodide.setStdout({ batched: (s) => appendLog(s) });
     pyodide.setStderr({ batched: (s) => appendLog(s) });
