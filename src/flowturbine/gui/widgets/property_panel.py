@@ -33,7 +33,7 @@ _UNITS = {
     "d_downstream": "m", "roughness": "m", "kv": "m³/h @1bar",
     "opening": "0~1", "shutoff_head": "m", "rated_flow": "m³/s",
     "rated_head": "m", "speed": "0~1", "efficiency": "0~1",
-    "rc": "×D", "angle": "°", "K": "-",
+    "rc": "×D", "angle": "°", "K": "-", "Cd": "-", "count": "个",
 }
 
 # 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）

@@ -26,6 +26,7 @@ from flowturbine.core.components import (
     Elbow,
     Entrance,
     Exit,
+    Orifice,
     Pipe,
     Pump,
     Reducer,
@@ -41,7 +42,7 @@ _VERSION = 1
 # 类型名 -> 组件类（注册表：新增可序列化元件在此登记）
 COMPONENT_TYPES: dict[str, type] = {
     cls.__name__: cls
-    for cls in (Pipe, Valve, Pump, Elbow, Tee, Reducer, Entrance, Exit)
+    for cls in (Pipe, Valve, Pump, Orifice, Elbow, Tee, Reducer, Entrance, Exit)
 }
 
 # 构造参数名 -> 对象属性名（仅当二者不同时需要登记）

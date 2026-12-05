@@ -29,6 +29,7 @@ _TYPE_COLORS = {
     "Pipe": "#37474F",
     "Valve": "#1565C0",
     "Pump": "#C62828",
+    "Orifice": "#6A1B9A",
     "Elbow": "#EF6C00",
     "Tee": "#EF6C00",
     "Reducer": "#EF6C00",

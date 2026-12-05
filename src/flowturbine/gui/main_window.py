@@ -35,6 +35,7 @@ _COMPONENT_ACTIONS = [
     ("Pipe", "添加管道(&P)", "P"),
     ("Valve", "添加阀门(&V)", "V"),
     ("Pump", "添加泵(&U)", "PU"),
+    ("Orifice", "添加气膜孔/孔板(&O)", "F"),
     ("Elbow", "添加弯头(&E)", "E"),
     ("Tee", "添加三通(&T)", "T"),
     ("Reducer", "添加变径管(&R)", "R"),
