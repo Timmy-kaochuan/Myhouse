@@ -27,6 +27,7 @@ _RADIUS = 10  # 节点半径 [px]
 
 _TYPE_COLORS = {
     "Pipe": "#37474F",
+    "RibbedChannel": "#00838F",
     "Valve": "#1565C0",
     "Pump": "#C62828",
     "Orifice": "#6A1B9A",

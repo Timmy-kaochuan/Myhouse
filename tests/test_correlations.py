@@ -1,6 +1,5 @@
 """关联式库测试：手算锚点 + combaero 对拍（装则跑）。"""
 
-import math
 import pytest
 
 from flowturbine.core.thermal.correlations import (

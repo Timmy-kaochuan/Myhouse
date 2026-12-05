@@ -34,6 +34,9 @@ _UNITS = {
     "opening": "0~1", "shutoff_head": "m", "rated_flow": "m³/s",
     "rated_head": "m", "speed": "0~1", "efficiency": "0~1",
     "rc": "×D", "angle": "°", "K": "-", "Cd": "-", "count": "个",
+    "hydraulic_diameter": "m", "flow_area": "m²", "eD": "-", "pe": "-",
+    "aspect": "-", "n_ribbed_walls": "个", "wall_temperature": "K",
+    "heat_perimeter": "m", "correlation": "-",
 }
 
 # 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）

@@ -30,6 +30,7 @@ from flowturbine.core.components import (
     Pipe,
     Pump,
     Reducer,
+    RibbedChannel,
     Tee,
     Valve,
 )
@@ -42,7 +43,8 @@ _VERSION = 1
 # 类型名 -> 组件类（注册表：新增可序列化元件在此登记）
 COMPONENT_TYPES: dict[str, type] = {
     cls.__name__: cls
-    for cls in (Pipe, Valve, Pump, Orifice, Elbow, Tee, Reducer, Entrance, Exit)
+    for cls in (Pipe, RibbedChannel, Valve, Pump, Orifice, Elbow, Tee,
+                Reducer, Entrance, Exit)
 }
 
 # 构造参数名 -> 对象属性名（仅当二者不同时需要登记）
@@ -52,6 +54,7 @@ _PARAM_ALIASES: dict[str, dict[str, str]] = {
     "Reducer": {"d_downstream": "d_ref"},
     "Entrance": {"diameter": "d_ref"},
     "Exit": {"diameter": "d_ref"},
+    "RibbedChannel": {"correlation": "correlation_name"},
 }
 
 
@@ -67,7 +70,8 @@ def save_project(network: Network, fluid: Fluid, path: str) -> None:
     data = {
         "format": _FORMAT,
         "version": _VERSION,
-        "fluid": {"name": fluid.name, "temperature": fluid.temperature},
+        "fluid": {"name": fluid.name, "temperature": fluid.temperature,
+                  "pressure": getattr(fluid, "pressure", 101325.0)},
         "nodes": {nid: dict(props) for nid, props in network.nodes.items()},
         "components": [],
     }
@@ -104,7 +108,8 @@ def load_project(path: str) -> tuple[Network, Fluid]:
         raise ValueError(f"不支持的工程文件版本: {data.get('version')}")
 
     fluid = Fluid(data["fluid"]["name"],
-                  temperature=data["fluid"]["temperature"])
+                  temperature=data["fluid"]["temperature"],
+                  pressure=data["fluid"].get("pressure", 101325.0))
     net = Network()
     for nid, props in data.get("nodes", {}).items():
         net.add_node(nid, **props)

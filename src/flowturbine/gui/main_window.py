@@ -33,6 +33,7 @@ _FILE_FILTER = "FlowTurbine 工程 (*.json)"
 # 建模菜单项：类型名 -> (菜单文字, 元件 ID 前缀)
 _COMPONENT_ACTIONS = [
     ("Pipe", "添加管道(&P)", "P"),
+    ("RibbedChannel", "添加冷却通道(&C)", "RC"),
     ("Valve", "添加阀门(&V)", "V"),
     ("Pump", "添加泵(&U)", "PU"),
     ("Orifice", "添加气膜孔/孔板(&O)", "F"),

@@ -71,8 +71,11 @@ class SteadySolver:
 
     # ------------------------------------------------------------------ 通用节点法
 
-    def solve(self) -> dict:
+    def solve(self, fluid_map: dict | None = None) -> dict:
         """求解任意拓扑管网，返回节点压力、元件流量与收敛信息。
+
+        fluid_map: {元件id: Fluid}，按元件指定物性评估流体（变物性
+        换热-水力交替迭代用）；缺省元件退回构造时的统一 fluid。
 
         返回:
             {"converged": bool, "iterations": int, "residual": [m^3/s],
@@ -98,11 +101,11 @@ class SteadySolver:
         iterations, converged = 0, True
         if unknown:
             for it in range(1, self.max_iter + 1):
-                F = self._residuals(p, idx, known_set, inflow)
+                F = self._residuals(p, idx, known_set, inflow, fluid_map)
                 if np.max(np.abs(F)) < self.tol:
                     iterations, converged = it, True
                     break
-                J = self._jacobian(p, idx, known_set)
+                J = self._jacobian(p, idx, known_set, fluid_map)
                 try:
                     step = np.linalg.solve(J, -F)
                 except np.linalg.LinAlgError as exc:
@@ -114,7 +117,8 @@ class SteadySolver:
                 for _ in range(40):
                     p_new = p + lam * step
                     f_new = np.linalg.norm(
-                        self._residuals(p_new, idx, known_set, inflow), ord=np.inf)
+                        self._residuals(p_new, idx, known_set, inflow,
+                                        fluid_map), ord=np.inf)
                     if f_new < norm_f:
                         p = p_new
                         break
@@ -126,15 +130,17 @@ class SteadySolver:
                 iterations, converged = self.max_iter, False
 
         residual = float(np.max(np.abs(
-            self._residuals(p, idx, known_set, inflow)))) if unknown else 0.0
+            self._residuals(p, idx, known_set, inflow, fluid_map)))) \
+            if unknown else 0.0
 
         node_pressures = {n: self.network.nodes[n]["pressure"] for n in known}
         node_pressures.update({n: float(p[i]) for n, i in idx.items()})
 
         components = {}
         for comp in self.network.components.values():
+            fluid = self._fluid_for(comp, fluid_map)
             dp = node_pressures[comp.upstream] - node_pressures[comp.downstream]
-            q = comp.flow_at(dp, self.fluid)
+            q = comp.flow_at(dp, fluid)
             info = {"flow_rate": q, "pressure_drop": dp}
             if hasattr(comp, "velocity"):
                 info["velocity"] = comp.velocity(abs(q))
@@ -147,6 +153,12 @@ class SteadySolver:
             "node_pressures": node_pressures,
             "components": components,
         }
+
+    def _fluid_for(self, comp, fluid_map: dict | None):
+        """元件级物性：fluid_map 优先，退回统一 fluid。"""
+        if fluid_map:
+            return fluid_map.get(comp.component_id, self.fluid)
+        return self.fluid
 
     def _node_sets(self) -> tuple[list, list]:
         """划分压力边界节点与未知压力节点。"""
@@ -172,13 +184,15 @@ class SteadySolver:
         return p_all
 
     def _residuals(self, p_vec: np.ndarray, idx: dict,
-                   known_set: set, inflow: np.ndarray) -> np.ndarray:
+                   known_set: set, inflow: np.ndarray,
+                   fluid_map: dict | None = None) -> np.ndarray:
         """未知节点质量守恒残差 [m^3/s]。"""
         p_all = self._pressures(p_vec, idx, known_set)
         F = np.zeros(len(idx))
         for comp in self.network.components.values():
+            fluid = self._fluid_for(comp, fluid_map)
             q = comp.flow_at(p_all[comp.upstream] - p_all[comp.downstream],
-                             self.fluid)
+                             fluid)
             iu, idn = idx.get(comp.upstream), idx.get(comp.downstream)
             if iu is not None:
                 F[iu] -= q  # 流出未知上游节点
@@ -186,18 +200,20 @@ class SteadySolver:
                 F[idn] += q  # 流入未知下游节点
         return F + inflow
 
-    def _jacobian(self, p_vec: np.ndarray, idx: dict, known_set: set) -> np.ndarray:
+    def _jacobian(self, p_vec: np.ndarray, idx: dict, known_set: set,
+                  fluid_map: dict | None = None) -> np.ndarray:
         """数值雅可比：dF_i/dp_j，由元件 Q(dp) 曲线中心差分组装。"""
         p_all = self._pressures(p_vec, idx, known_set)
         J = np.zeros((len(idx), len(idx)))
         for comp in self.network.components.values():
+            fluid = self._fluid_for(comp, fluid_map)
             iu, idn = idx.get(comp.upstream), idx.get(comp.downstream)
             if iu is None and idn is None:
                 continue  # 两端均为压力边界，不影响未知量
             dp = p_all[comp.upstream] - p_all[comp.downstream]
             h = max(1.0, 1e-4 * abs(dp))  # Pa，差分步长
-            dq = (comp.flow_at(dp + h, self.fluid)
-                  - comp.flow_at(dp - h, self.fluid)) / (2.0 * h)
+            dq = (comp.flow_at(dp + h, fluid)
+                  - comp.flow_at(dp - h, fluid)) / (2.0 * h)
             # q = Q(p_up - p_down)：dq/dp_up = +dq, dq/dp_down = -dq
             # F[u] -= q, F[d] += q
             if iu is not None:

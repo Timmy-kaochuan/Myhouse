@@ -12,6 +12,7 @@ from flowturbine.core.components.fittings import (
 from flowturbine.core.components.orifice import Orifice
 from flowturbine.core.components.pipe import Pipe
 from flowturbine.core.components.pump import Pump
+from flowturbine.core.components.ribbed_channel import RibbedChannel
 from flowturbine.core.components.valve import Valve
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "Pipe",
     "Pump",
     "Reducer",
+    "RibbedChannel",
     "Tee",
     "Valve",
 ]

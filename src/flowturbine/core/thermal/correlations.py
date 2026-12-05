@@ -64,7 +64,7 @@ class RibTerm:
         return {"exponent": self.exponent, "reference": self.reference}
 
     @staticmethod
-    def from_json(data: dict | None) -> "RibTerm":
+    def from_json(data: dict | None) -> RibTerm:
         data = data or {}
         t = RibTerm(float(data.get("exponent", 0.0)),
                     float(data.get("reference", 1.0)))
@@ -225,6 +225,11 @@ def smooth_stanton(re: float, pr: float) -> float:
     """光滑管 Stanton（Dittus-Boelter 加热）：St_s = 0.023·Re^-0.2·Pr^-0.6。"""
     re_safe = math.sqrt(re * re + SMOOTH_RE_FLOOR * SMOOTH_RE_FLOOR)
     return 0.023 * re_safe ** HAN_SMOOTH_FANNING_RE_EXP * pr ** -0.6
+
+
+def smooth_db_nusselt(re: float, pr: float) -> float:
+    """光滑通道 Dittus-Boelter（加热流体）：Nu0 = 0.023·Re^0.8·Pr^0.4。"""
+    return smooth_stanton(re, pr) * re * pr
 
 
 def rib_channel_friction(s: RibCorrelationSet, e_d: float, p_e: float,
@@ -477,3 +482,7 @@ class CorrelationLibrary:
         data = {"sets": [self.set_to_json(self.get(n)) for n in names]}
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+# 元件共享的全局系数库：自定义系数组注册一次，全部元件可见。
+GLOBAL_LIBRARY = CorrelationLibrary()
