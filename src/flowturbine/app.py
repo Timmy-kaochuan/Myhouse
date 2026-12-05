@@ -13,12 +13,12 @@ def _win_taskbar_icon() -> None:
     """
     if sys.platform != "win32":
         return
-    try:  # noqa: S110 - 失败仅影响任务栏图标，不阻断启动
+    try:
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
             "FlowTurbine.Application")
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - 失败仅影响任务栏图标，不阻断启动
         pass
 
 
