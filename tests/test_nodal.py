@@ -199,3 +199,37 @@ class TestRobustness:
         flows = [res["components"][cid]["flow_rate"] for cid in ("EN", "RC", "EX")]
         assert min(flows) > 0
         assert max(flows) - min(flows) < 1e-6 * max(flows)  # 串联流量一致
+
+    def test_branch_with_near_zero_damping_channel(self) -> None:
+        """分支管网 + 近零阻尼通道：信任域限步须压住对称过冲振荡。
+
+        入口供气至节点 a：一路经近零阻尼通道直通 109000 Pa 低压汇，
+        另一路经近零阻尼通道+出口排向 109900 Pa。低压汇把 a 拉到自身
+        压力附近，109900 支路处于倒流区；解存在但普通牛顿全步长会在
+        ±Q 间对称过冲、缓慢衰减地振荡而不收敛（真实用户算例复现）。
+        """
+        air = Fluid("Air", 293.15)
+        net = Network()
+        net.add_node("s1", pressure=1.100e5)  # 入口源
+        net.add_node("s2", pressure=1.099e5)  # 出口 1（将被倒灌）
+        net.add_node("s3", pressure=1.090e5)  # 出口 2（低压汇）
+        net.add_node("a")
+        net.add_node("b")
+        net.add_component(Entrance("EN", "s1", "a", diameter=0.05,
+                                   rounded=False))
+        net.add_component(RibbedChannel("RC1", "a", "b", length=1.0,
+                                        hydraulic_diameter=1.0, flow_area=1.0))
+        net.add_component(Exit("EX", "b", "s2", diameter=0.05))
+        net.add_component(RibbedChannel("RC2", "a", "s3", length=1.0,
+                                        hydraulic_diameter=1.0, flow_area=1.0))
+
+        res = SteadySolver(net, air).solve()
+        assert res["converged"]
+        for node in ("a", "b"):
+            assert abs(_mass_balance(net, res, node)) < 1e-6
+        q_en = res["components"]["EN"]["flow_rate"]
+        q_ex = res["components"]["EX"]["flow_rate"]
+        q_rc2 = res["components"]["RC2"]["flow_rate"]
+        assert q_en > 0      # 入口正向供气
+        assert q_ex < 0      # 低压汇把 109900 支路拉成倒灌
+        assert q_rc2 > q_en  # 低压汇同时吸走入口与倒灌两股来流

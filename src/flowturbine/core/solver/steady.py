@@ -16,8 +16,12 @@ class SteadySolver:
           F_n = Σ(流入元件流量) - Σ(流出元件流量) + 外部注入 = 0
 
       元件特性通过 Q(dp) 曲线数值反演（Component.flow_at），雅可比用
-      中心差分组装（差分步长随元件压差缩放），回溯线搜索保证残差单调
-      下降，对 Q≈0 附近的开平方奇异性不敏感。
+      中心差分组装（差分步长随元件压差缩放）。线搜索采用充分下降判据
+      （残差范数每次接受须下降 ≥2%）：平方根型阻力曲线（Q∝√dp）在
+      近零压差区导数失真，全量牛顿步会跨过解对称过冲，而残差仅略微
+      改善——普通"有下降就接受"的线搜索挡不住这种边际振荡（分支管网
+      上表现为残差在 ±Q 间缓慢衰减地跳动），充分下降判据会拒绝整步、
+      强制缩短步长落到解的邻域，再由牛顿局部收敛接管。
 
       收敛判据：节点残差 < tol [m^3/s]；近零阻尼元件会让残差受浮点
       精度限制而停略高于 tol，此时改按相对偏差判定（残差 < rtol ×
@@ -117,18 +121,28 @@ class SteadySolver:
                 except np.linalg.LinAlgError as exc:
                     raise RuntimeError(
                         "雅可比矩阵奇异，请检查网络拓扑（孤立节点/退化连接）") from exc
-                # 回溯线搜索：保证残差范数下降
+                # 充分下降线搜索：接受步须使残差范数下降 ≥2%；找不到
+                # 时退回下降幅度最大的试探步（仍严格优于当前点），仅当
+                # 连接微幅下降都不存在时才判失败
                 norm_f = np.linalg.norm(F, ord=np.inf)
                 lam = 1.0
+                best_f, best_p, accepted = np.inf, None, False
                 for _ in range(40):
                     p_new = p + lam * step
                     f_new = np.linalg.norm(
                         self._residuals(p_new, idx, known_set, inflow,
                                         fluid_map), ord=np.inf)
-                    if f_new < norm_f:
-                        p = p_new
+                    if f_new < best_f:
+                        best_f, best_p = f_new, p_new
+                    if f_new < (1.0 - 0.02) * norm_f:
+                        accepted = True
                         break
                     lam *= 0.5
+                if accepted:
+                    p = p_new
+                elif best_p is not None and best_f < norm_f:
+                    p = best_p
+                    continue
                 else:
                     iterations, converged = it, False
                     break
