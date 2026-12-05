@@ -64,3 +64,24 @@ class Fluid:
     def prandtl(self) -> float:
         """普朗特数 [-]。"""
         return self.viscosity * self.cp / self.conductivity
+
+    @property
+    def molar_mass(self) -> float:
+        """摩尔质量 [kg/mol]。"""
+        return self._props("M")
+
+    @property
+    def gas_constant(self) -> float:
+        """比气体常数 R = Ru/M [J/(kg·K)]。"""
+        return 8.31446 / self.molar_mass
+
+    @property
+    def gamma(self) -> float:
+        """比热比 cp/(cp−R) [-]（液体约 1.0，空气约 1.4）。"""
+        cp = self.cp
+        return cp / (cp - self.gas_constant)
+
+    @property
+    def sound_speed(self) -> float:
+        """声速 sqrt(γRT) [m/s]。"""
+        return (self.gamma * self.gas_constant * self.temperature) ** 0.5

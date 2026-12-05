@@ -42,6 +42,14 @@ class SteadySolver:
         self.max_iter = max_iter
         self.tol = tol    # 节点残差绝对容限 [m^3/s]
         self.rtol = rtol  # 相对容限：残差 / 最大元件流量 [-]
+        self._total_bc = {}    # {节点: 总压边界值}（静压未给时启用）
+        self._bc_static = {}   # 总压边界换算出的当前静压估计
+
+    def _boundary_pressure(self, nid: str) -> float:
+        """边界节点有效静压：总压边界用换算值，其余用节点静压。"""
+        if nid in self._bc_static:
+            return self._bc_static[nid]
+        return self.network.nodes[nid]["pressure"]
 
     # ------------------------------------------------------------------ 串联
 
@@ -106,14 +114,57 @@ class SteadySolver:
             raise ValueError("至少需要一个压力边界节点或带外部注入(inflow)的节点")
         self._check_topology(unknown)
 
-        # 初值：优先热启动（网络对象缓存的上次收敛解，改参数重算时
-        # 大幅减少迭代）；无缓存则取边界压力均值
+        # 总压边界节点（total_pressure，无静压）：动压头取决于流速，而
+        # 流速由解决定 -> 外层松弛：本轮以当前静压估计求解，再用相邻
+        # 元件端点流速把 P0 换算成新静压，直至变化 < 0.01 Pa
+        self._total_bc = {
+            n: float(props["total_pressure"])
+            for n, props in self.network.nodes.items()
+            if props.get("pressure") is None
+            and props.get("total_pressure") is not None}
+        # 首轮静压估计 = 总压（设边界流速趋零）；随后逐轮用动压头修正
+        self._bc_static = dict(self._total_bc)
+        result = None
+        passes = 1
+        for passes in range(1, 6):
+            result = self._solve_once(known, unknown, idx, known_set,
+                                      inflow, fluid_map)
+            if not self._total_bc:
+                break
+            changed = False
+            rho = self.fluid.density
+            for nid, p0 in self._total_bc.items():
+                v = self._boundary_velocity(nid, result)
+                p_new = p0 - 0.5 * rho * v * v
+                if abs(p_new - self._bc_static.get(nid, p0)) > 0.01:
+                    changed = True
+                self._bc_static[nid] = p_new
+            if not changed:
+                break
+        result["outer_passes"] = passes
+        return result
+
+    def _boundary_velocity(self, nid: str, result: dict) -> float:
+        """总压边界节点处相邻元件端点流速的最大值 [m/s]。"""
+        v_max = 0.0
+        for comp in self.network.components.values():
+            if nid not in (comp.upstream, comp.downstream):
+                continue
+            q = abs(result["components"].get(
+                comp.component_id, {}).get("flow_rate", 0.0))
+            if hasattr(comp, "velocity"):
+                v_max = max(v_max, comp.velocity(q))
+        return v_max
+
+    def _solve_once(self, known, unknown, idx, known_set, inflow,
+                    fluid_map) -> dict:
+        """单轮牛顿求解（总压边界外层松弛的一轮）。"""
         warm = getattr(self.network, "_warm_start", None)
         warm_used = bool(warm and all(n in warm for n in unknown))
         if warm_used:
             p = np.array([float(warm[n]) for n in unknown])
         else:
-            p = (np.mean([self.network.nodes[n]["pressure"] for n in known])
+            p = (np.mean([self._boundary_pressure(n) for n in known])
                  if known else 101325.0)
             p = np.full(len(unknown), float(p))
 
@@ -179,7 +230,7 @@ class SteadySolver:
             # 记录收敛解供热启动（仅存内存，不入工程文件）
             self.network._warm_start = {n: float(p[i]) for n, i in idx.items()}
 
-        node_pressures = {n: self.network.nodes[n]["pressure"] for n in known}
+        node_pressures = {n: self._boundary_pressure(n) for n in known}
         node_pressures.update({n: float(p[i]) for n, i in idx.items()})
 
         components = {}
@@ -207,9 +258,15 @@ class SteadySolver:
         return self.fluid
 
     def _node_sets(self) -> tuple[list, list]:
-        """划分压力边界节点与未知压力节点。"""
+        """划分压力边界节点与未知压力节点。
+
+        边界 = 静压边界（pressure）或总压边界（total_pressure 且未给
+        静压；同时给出时静压优先）。
+        """
         known = [n for n, props in self.network.nodes.items()
-                 if props.get("pressure") is not None]
+                 if props.get("pressure") is not None
+                 or (props.get("total_pressure") is not None
+                     and props.get("pressure") is None)]
         known_set = set(known)
         unknown = [n for n in self.network.nodes if n not in known_set]
         return known, unknown
@@ -225,7 +282,7 @@ class SteadySolver:
 
     def _pressures(self, p_vec: np.ndarray, idx: dict, known_set: set) -> dict:
         """组合边界压力与未知压力向量为 {节点: 压力}。"""
-        p_all = {n: self.network.nodes[n]["pressure"] for n in known_set}
+        p_all = {n: self._boundary_pressure(n) for n in known_set}
         p_all.update({n: p_vec[i] for n, i in idx.items()})
         return p_all
 

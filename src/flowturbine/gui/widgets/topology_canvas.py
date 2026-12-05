@@ -73,7 +73,11 @@ _EDGE = QColor("#263238")
 def _node_tooltip(node_id: str, props: dict) -> str:
     lines = [f"节点 {node_id}"]
     if props.get("pressure") is not None:
-        lines.append(f"压力边界: {props['pressure']:.4g} Pa")
+        lines.append(f"静压边界: {props['pressure']:.4g} Pa")
+    if props.get("total_pressure") is not None:
+        lines.append(f"总压边界: {props['total_pressure']:.4g} Pa")
+    if props.get("total_temperature") is not None:
+        lines.append(f"总温边界: {props['total_temperature']:.4g} K")
     if props.get("inflow") is not None:
         lines.append(f"外部注入: {props['inflow']:.4g} m³/s")
     return "\n".join(lines)
@@ -136,12 +140,23 @@ class NodeItem(QGraphicsEllipseItem):
         self.setPen(QPen(_HIGHLIGHT if selected else _EDGE,
                          3 if selected else 1.5))
 
-    def set_temperature(self, t: float | None) -> None:
-        """挂/清除节点温度标注（品牌蓝小字，位于节点标签下方）。"""
-        if t is None:
+    def set_temperature(self, t_s: float | None,
+                        t0: float | None = None) -> None:
+        """挂/清除节点温度标注（品牌蓝小字，位于节点标签下方）。
+
+        显示总温 T0（气动关注量），与静温相差明显时第二行补充静温。
+        """
+        if t_s is None and t0 is None:
             self._temp_text.hide()
             return
-        self._temp_text.setText(f"T {t:.4g} K")
+        lines = []
+        if t0 is not None:
+            lines.append(f"T0 {t0:.5g} K")
+        if t_s is not None and (t0 is None or abs(t0 - t_s) > 0.5):
+            lines.append(f"T {t_s:.4g} K")
+        if not lines:
+            lines.append(f"T {t_s:.4g} K")
+        self._temp_text.setText("\n".join(lines))
         self._temp_text.setPos(-self._temp_text.boundingRect().width() / 2,
                                _RADIUS + 15)
         self._temp_text.show()
@@ -454,7 +469,7 @@ class TopologyCanvas(QGraphicsView):
         self._node_items: dict[str, NodeItem] = {}
         self._comp_items: dict[str, ComponentItem] = {}
         self._selection: tuple[str, str] | None = None
-        self._result_payload: tuple = (None, None, None)  # (结果, 温度, 密度)
+        self._result_payload: tuple = (None, None, None, None)  # (结果, 温度, 密度, 气动量)
         doc.changed.connect(self.rebuild)
         self.rebuild()
 
@@ -492,20 +507,22 @@ class TopologyCanvas(QGraphicsView):
 
     def set_results(self, results: dict | None,
                     node_temperatures: dict | None = None,
-                    density: float | None = None) -> None:
-        """求解结果上图：元件下方标注 ṁ/Δp，节点下方标注温度。
+                    density: float | None = None,
+                    aero: dict | None = None) -> None:
+        """求解结果上图：元件下方标注 ṁ/Δp，节点下方标注 T0/T。
 
         results 为 SteadySolver.solve() 返回值；node_temperatures 为
-        ThermalSolver 的节点混合温度 [K]（无则不标注温度）；density
-        [kg/m³] 用于把体积流量换算为质量流量。results=None 清除标注
-        （与结果面板同生命周期：新建/打开工程时由主窗口调用）。
+        节点静温 [K]（无则不标注温度）；density [kg/m³] 用于把体积
+        流量换算为质量流量；aero 为 compute_aero 输出（节点 T0）。
+        results=None 清除标注（与结果面板同生命周期：新建/打开工程
+        时由主窗口调用）。
         """
-        self._result_payload = (results, node_temperatures, density)
+        self._result_payload = (results, node_temperatures, density, aero)
         self._apply_results()
 
     def _apply_results(self) -> None:
         """把当前结果载荷套到场景图元上（场景重建后自动重挂）。"""
-        results, temps, density = self._result_payload
+        results, temps, density, aero = self._result_payload
         comps = (results or {}).get("components", {})
         for cid, item in self._comp_items.items():
             info = comps.get(cid)
@@ -516,8 +533,10 @@ class TopologyCanvas(QGraphicsView):
             mdot = abs(q) * density if (q is not None and density) else None
             item.set_result(mdot, info.get("pressure_drop"),
                             reverse=bool(q is not None and q < 0))
+        aero_n = (aero or {}).get("nodes", {})
         for nid, item in self._node_items.items():
-            item.set_temperature((temps or {}).get(nid))
+            ai = aero_n.get(nid, {})
+            item.set_temperature((temps or {}).get(nid), ai.get("T0"))
 
     @staticmethod
     def _auto_layout(net) -> None:

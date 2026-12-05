@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
 )
 
+from flowturbine.core.aero import compute_aero
 from flowturbine.core.solver.steady import SteadySolver
 from flowturbine.core.thermal.solver import ThermalSolver
 from flowturbine.gui.document import ProjectDocument
@@ -444,21 +445,34 @@ class MainWindow(QMainWindow):
         self._result_dock.show()
         self._result_dock.raise_()
         self._canvas.fit_all()
-        # 温度场（尽力而为）：用于画布节点温度标注；环网/缺温度源时跳过
+        # 温度场（尽力而为）：无热边界/环网时按绝热处理——全场温度
+        # 等于工质温度（绝热无功流动中总温守恒、静温随流速微降）
         node_t = None
+        t0_nodes = {n: float(props["total_temperature"])
+                    for n, props in self._doc.network.nodes.items()
+                    if props.get("total_temperature") is not None}
+        inlet_t = self._doc.fluid.temperature
+        if len(t0_nodes) == 1:
+            inlet_t = next(iter(t0_nodes.values()))  # 单一总温源：以其为进口总温
         note = ""
         try:
             thermal = ThermalSolver(
                 self._doc.network, self._doc.fluid.name,
-                inlet_temperature=self._doc.fluid.temperature).solve()
+                inlet_temperature=inlet_t).solve()
             if thermal.converged:
                 node_t = thermal.node_temperatures
             else:
-                note = "；温度场未收敛，节点温度未标注"
+                note = "；温度场未收敛，按绝热处理"
         except Exception:  # noqa: BLE001  温度场标注失败不阻断稳态结果
-            note = "；温度场未求解（环网或缺少温度源时跳过）"
+            note = "；无热边界，按绝热处理"
+        if node_t is None:
+            node_t = {nid: inlet_t for nid in self._doc.network.nodes}
+        aero = compute_aero(self._doc.network, results, self._doc.fluid,
+                            node_temperatures=node_t)
+        self._results.set_aero(aero)
         self._canvas.set_results(results, node_t,
-                                 density=self._doc.fluid.density)
+                                 density=self._doc.fluid.density,
+                                 aero=aero)
         state = "收敛" if results["converged"] else "未收敛"
         self.statusBar().showMessage(
             f"仿真{state}：{results['iterations']} 次迭代，"

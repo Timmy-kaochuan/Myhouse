@@ -157,13 +157,25 @@ class PropertyPanel(QWidget):
         self._edit_pressure.setPlaceholderText("留空 = 内部节点")
         if props.get("pressure") is not None:
             self._edit_pressure.setText(f"{props['pressure']:.6g}")
-        form.addRow("压力边界 [Pa]", self._edit_pressure)
+        form.addRow("静压边界 [Pa]", self._edit_pressure)
+        self._edit_p0 = QLineEdit()
+        self._edit_p0.setPlaceholderText("留空 = 不指定")
+        if props.get("total_pressure") is not None:
+            self._edit_p0.setText(f"{props['total_pressure']:.6g}")
+        form.addRow("总压边界 [Pa]", self._edit_p0)
+        self._edit_t0 = QLineEdit()
+        self._edit_t0.setPlaceholderText("留空 = 不指定")
+        if props.get("total_temperature") is not None:
+            self._edit_t0.setText(f"{props['total_temperature']:.6g}")
+        form.addRow("总温边界 [K]", self._edit_t0)
         self._edit_inflow = QLineEdit()
         self._edit_inflow.setPlaceholderText("留空 = 无外部注入")
         if props.get("inflow") is not None:
             self._edit_inflow.setText(f"{props['inflow']:.6g}")
         form.addRow("外部注入 [m³/s]", self._edit_inflow)
-        note = QLabel("inflow 正值 = 注入源，负值 = 需求/分流（体积流量）。")
+        note = QLabel("inflow 正值 = 注入源，负值 = 需求/分流（体积流量）。"
+                      "总压边界与静压边界二选一（同时填写时静压优先）；"
+                      "总温边界作进口总温（单一总温源时生效）。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
         btn.clicked.connect(self._apply_node)
@@ -185,14 +197,19 @@ class PropertyPanel(QWidget):
         # 保留压力/注入以外的键（画布布局坐标 x/y 等）
         old_props = net.nodes.get(old, {})
         props: dict = {k: v for k, v in old_props.items()
-                       if k not in ("pressure", "inflow")}
+                       if k not in ("pressure", "inflow",
+                                    "total_pressure", "total_temperature")}
         try:
             if text := self._edit_pressure.text().strip():
                 props["pressure"] = float(text)
+            if text := self._edit_p0.text().strip():
+                props["total_pressure"] = float(text)
+            if text := self._edit_t0.text().strip():
+                props["total_temperature"] = float(text)
             if text := self._edit_inflow.text().strip():
                 props["inflow"] = float(text)
         except ValueError:
-            QMessageBox.warning(self, "无效", "压力/注入须为数字")
+            QMessageBox.warning(self, "无效", "压力/总温/注入须为数字")
             return
         rebuilt = {new if k == old else k: props if k == old else v
                    for k, v in net.nodes.items()}
