@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from flowturbine.core.components import Pipe, Valve
+from flowturbine.core.components import Entrance, Exit, Pipe, RibbedChannel, Valve
 from flowturbine.core.fluid import Fluid
 from flowturbine.core.network import Network
 from flowturbine.core.solver.steady import SteadySolver
@@ -181,3 +181,21 @@ class TestRobustness:
         assert res["converged"]
         q_nodal = res["components"]["P-001"]["flow_rate"]
         assert math.isclose(q_series, q_nodal, rel_tol=1e-4)
+
+    def test_near_zero_resistance_element_in_series(self, water: Fluid) -> None:
+        """串联近零阻尼元件：雅可比差分步长须随压差缩放，否则迭代停滞。"""
+        net = Network()
+        net.add_node("s", pressure=1.1e5)
+        net.add_node("r", pressure=1.099e5)
+        net.add_node("a")
+        net.add_node("b")
+        net.add_component(Entrance("EN", "s", "a", diameter=0.05))
+        net.add_component(RibbedChannel("RC", "a", "b", length=1.0,
+                                        hydraulic_diameter=1.0, flow_area=1.0))
+        net.add_component(Exit("EX", "b", "r", diameter=0.05))
+
+        res = SteadySolver(net, water).solve()
+        assert res["converged"]
+        flows = [res["components"][cid]["flow_rate"] for cid in ("EN", "RC", "EX")]
+        assert min(flows) > 0
+        assert max(flows) - min(flows) < 1e-6 * max(flows)  # 串联流量一致

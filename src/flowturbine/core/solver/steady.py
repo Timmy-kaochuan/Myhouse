@@ -16,19 +16,25 @@ class SteadySolver:
           F_n = Σ(流入元件流量) - Σ(流出元件流量) + 外部注入 = 0
 
       元件特性通过 Q(dp) 曲线数值反演（Component.flow_at），雅可比用
-      中心差分组装，回溯线搜索保证残差单调下降，对 Q≈0 附近的开方
-      奇异性不敏感。
+      中心差分组装（差分步长随元件压差缩放），回溯线搜索保证残差单调
+      下降，对 Q≈0 附近的开平方奇异性不敏感。
+
+      收敛判据：节点残差 < tol [m^3/s]；近零阻尼元件会让残差受浮点
+      精度限制而停略高于 tol，此时改按相对偏差判定（残差 < rtol ×
+      最大元件流量）。
     """
 
     Q_MIN = 1e-9   # 串联求根下限 [m^3/s]
     Q_MAX = 1e3    # 串联求根上限 [m^3/s]
 
     def __init__(self, network: Network, fluid,
-                 max_iter: int = 100, tol: float = 1e-9) -> None:
+                 max_iter: int = 100, tol: float = 1e-9,
+                 rtol: float = 1e-6) -> None:
         self.network = network
         self.fluid = fluid
         self.max_iter = max_iter
-        self.tol = tol  # 节点残差容限 [m^3/s]
+        self.tol = tol    # 节点残差绝对容限 [m^3/s]
+        self.rtol = rtol  # 相对容限：残差 / 最大元件流量 [-]
 
     # ------------------------------------------------------------------ 串联
 
@@ -133,6 +139,10 @@ class SteadySolver:
             self._residuals(p, idx, known_set, inflow, fluid_map)))) \
             if unknown else 0.0
 
+        if unknown and not converged:
+            converged = residual <= self.rtol * self._max_flow(
+                p, idx, known_set, fluid_map)
+
         node_pressures = {n: self.network.nodes[n]["pressure"] for n in known}
         node_pressures.update({n: float(p[i]) for n, i in idx.items()})
 
@@ -183,6 +193,14 @@ class SteadySolver:
         p_all.update({n: p_vec[i] for n, i in idx.items()})
         return p_all
 
+    def _max_flow(self, p_vec, idx: dict, known_set: set,
+                  fluid_map: dict | None = None) -> float:
+        """当前节点压力下各元件体积流量绝对值的最大值 [m^3/s]。"""
+        p_all = self._pressures(p_vec, idx, known_set)
+        return max((abs(comp.flow_at(p_all[comp.upstream] - p_all[comp.downstream],
+                                    self._fluid_for(comp, fluid_map)))
+                    for comp in self.network.components.values()), default=0.0)
+
     def _residuals(self, p_vec: np.ndarray, idx: dict,
                    known_set: set, inflow: np.ndarray,
                    fluid_map: dict | None = None) -> np.ndarray:
@@ -211,7 +229,9 @@ class SteadySolver:
             if iu is None and idn is None:
                 continue  # 两端均为压力边界，不影响未知量
             dp = p_all[comp.upstream] - p_all[comp.downstream]
-            h = max(1.0, 1e-4 * abs(dp))  # Pa，差分步长
+            # 步长随压差缩放：近零阻尼元件的压差可低至 1e-5 Pa，固定
+            # 1 Pa 步长会把 dQ/dp 低估几个量级，使迭代停滞
+            h = max(1e-6, 1e-4 * abs(dp))  # Pa，差分步长
             dq = (comp.flow_at(dp + h, fluid)
                   - comp.flow_at(dp - h, fluid)) / (2.0 * h)
             # q = Q(p_up - p_down)：dq/dp_up = +dq, dq/dp_down = -dq
