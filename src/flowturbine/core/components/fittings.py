@@ -129,6 +129,7 @@ class Entrance(Fitting):
             K = fluids.entrance_sharp()
         super().__init__(component_id, upstream, downstream, K, diameter)
         self.rounded = rounded
+        self.rc = rc
 
 
 class Exit(Fitting):

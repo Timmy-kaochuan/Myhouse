@@ -1,5 +1,6 @@
 """工程文件持久化测试：JSON 往返一致性与异常路径。"""
 
+import inspect
 import math
 
 import pytest
@@ -10,7 +11,13 @@ from flowturbine.core.components import Elbow
 from flowturbine.core.fluid import Fluid
 from flowturbine.core.network import Network
 from flowturbine.core.solver.steady import SteadySolver
-from flowturbine.io.project_io import load_project, save_project
+from flowturbine.io.project_io import (
+    _PARAM_ALIASES,
+    COMPONENT_TYPES,
+    _component_params,
+    load_project,
+    save_project,
+)
 
 
 @pytest.fixture(scope="module")
@@ -75,6 +82,37 @@ class TestRoundTrip:
         assert math.isclose(elbow1.d_ref, 0.05)        # 别名映射 d_ref
         assert math.isclose(elbow1.rc, 2.0)
         assert math.isclose(elbow1.fd, 0.025)          # 非默认 fd 保留
+
+    def test_all_component_types_roundtrip(self, water: Fluid,
+                                           tmp_path) -> None:
+        """全部已登记元件类型都能保存，且每个构造参数往返后保持不变。"""
+        required = {"length": 2.0, "diameter": 0.05, "hydraulic_diameter": 0.012,
+                    "flow_area": 1.5e-4, "kv": 10.0, "shutoff_head": 30.0,
+                    "rated_flow": 0.01, "rated_head": 20.0,
+                    "d_upstream": 0.05, "d_downstream": 0.03}
+        overrides = {"Entrance": {"rounded": True, "rc": 0.2}}
+        net0 = Network()
+        net0.add_node("s", pressure=5.0e5)
+        net0.add_node("r", pressure=1.0e5)
+        for cls in COMPONENT_TYPES.values():
+            kwargs = {
+                name: required.get(name, param.default)
+                for name, param in inspect.signature(cls.__init__).parameters.items()
+                if name not in ("self", "component_id", "upstream", "downstream")}
+            kwargs.update(overrides.get(cls.__name__, {}))
+            net0.add_component(cls(cls.__name__, "s", "r", **kwargs))
+
+        path = str(tmp_path / "all_types.ftproj.json")
+        save_project(net0, water, path)
+        net1, _ = load_project(path)
+
+        assert set(net1.components) == set(net0.components)
+        for cid, comp0 in net0.components.items():
+            aliases = _PARAM_ALIASES.get(type(comp0).__name__, {})
+            for name in _component_params(type(comp0)):
+                attr = aliases.get(name, name)
+                assert getattr(net1.components[cid], attr) == getattr(comp0, attr), \
+                    (cid, name)
 
 
 class TestErrors:
