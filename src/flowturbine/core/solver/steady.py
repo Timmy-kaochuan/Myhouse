@@ -26,6 +26,9 @@ class SteadySolver:
       收敛判据：节点残差 < tol [m^3/s]；近零阻尼元件会让残差受浮点
       精度限制而停略高于 tol，此时改按相对偏差判定（残差 < rtol ×
       最大元件流量）。
+
+      热启动：收敛解缓存于 network._warm_start，同一网络再次求解
+      （改参数后的设计迭代）直接从上次解出发，迭代数大幅下降。
     """
 
     Q_MIN = 1e-9   # 串联求根下限 [m^3/s]
@@ -103,16 +106,26 @@ class SteadySolver:
             raise ValueError("至少需要一个压力边界节点或带外部注入(inflow)的节点")
         self._check_topology(unknown)
 
-        # 初值：未知节点压力取边界压力均值
-        p = (np.mean([self.network.nodes[n]["pressure"] for n in known])
-             if known else 101325.0)
-        p = np.full(len(unknown), float(p))
+        # 初值：优先热启动（网络对象缓存的上次收敛解，改参数重算时
+        # 大幅减少迭代）；无缓存则取边界压力均值
+        warm = getattr(self.network, "_warm_start", None)
+        warm_used = bool(warm and all(n in warm for n in unknown))
+        if warm_used:
+            p = np.array([float(warm[n]) for n in unknown])
+        else:
+            p = (np.mean([self.network.nodes[n]["pressure"] for n in known])
+                 if known else 101325.0)
+            p = np.full(len(unknown), float(p))
 
         iterations, converged = 0, True
         if unknown:
             for it in range(1, self.max_iter + 1):
                 F = self._residuals(p, idx, known_set, inflow, fluid_map)
-                if np.max(np.abs(F)) < self.tol:
+                # 热启动首步不做提前退出：缓存解只是好初值（换热迭代中
+                # 物性已变，残差"刚好低于容差"≠在解上），强制至少走一步
+                # 牛顿精修，避免继承上一次求解的微小偏差
+                if (np.max(np.abs(F)) < self.tol
+                        and not (warm_used and it == 1)):
                     iterations, converged = it, True
                     break
                 J = self._jacobian(p, idx, known_set, fluid_map)
@@ -121,6 +134,11 @@ class SteadySolver:
                 except np.linalg.LinAlgError as exc:
                     raise RuntimeError(
                         "雅可比矩阵奇异，请检查网络拓扑（孤立节点/退化连接）") from exc
+                if (float(np.max(np.abs(step))) < 1e-9
+                        and np.max(np.abs(F)) < self.tol):
+                    # 牛顿步可忽略且残差达标（热启动恰好落在解上）：直接收敛
+                    iterations, converged = it, True
+                    break
                 # 充分下降线搜索：接受步须使残差范数下降 ≥2%；找不到
                 # 时退回下降幅度最大的试探步（仍严格优于当前点），仅当
                 # 连接微幅下降都不存在时才判失败
@@ -156,6 +174,10 @@ class SteadySolver:
         if unknown and not converged:
             converged = residual <= self.rtol * self._max_flow(
                 p, idx, known_set, fluid_map)
+
+        if converged and unknown:
+            # 记录收敛解供热启动（仅存内存，不入工程文件）
+            self.network._warm_start = {n: float(p[i]) for n, i in idx.items()}
 
         node_pressures = {n: self.network.nodes[n]["pressure"] for n in known}
         node_pressures.update({n: float(p[i]) for n, i in idx.items()})

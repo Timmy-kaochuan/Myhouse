@@ -37,3 +37,8 @@ class Orifice(Component):
     def velocity(self, flow_rate: float) -> float:
         """喉部名义流速 [m/s]（流量/总面积，未除 Cd）。"""
         return abs(flow_rate) / self.area
+
+    def flow_at(self, dp: float, fluid) -> float:
+        """解析反演孔口方程：Q = Cd·A·sqrt(2|dp|/ρ)，零迭代精确解。"""
+        q = self.Cd * self.area * math.sqrt(2.0 * abs(dp) / fluid.density)
+        return math.copysign(q, dp)

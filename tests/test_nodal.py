@@ -233,3 +233,26 @@ class TestRobustness:
         assert q_en > 0      # 入口正向供气
         assert q_ex < 0      # 低压汇把 109900 支路拉成倒灌
         assert q_rc2 > q_en  # 低压汇同时吸走入口与倒灌两股来流
+
+    def test_warm_start_reduces_iterations(self, water: Fluid) -> None:
+        """热启动：同一网络再次求解应从上次收敛解出发、迭代数下降。"""
+        net = Network()
+        net.add_node("s", pressure=5.0e5)
+        net.add_node("r", pressure=3.0e5)
+        net.add_node("a")
+        net.add_node("b")
+        _add_pipe(net, "P1", "s", "a", 20.0)
+        _add_pipe(net, "P2", "a", "b", 50.0)
+        _add_pipe(net, "P3", "a", "b", 50.0)
+        _add_pipe(net, "P4", "b", "r", 20.0)
+
+        first = SteadySolver(net, water).solve()
+        assert first["converged"]
+        assert getattr(net, "_warm_start", None)          # 收敛解已缓存
+
+        second = SteadySolver(net, water).solve()
+        assert second["converged"]
+        assert second["iterations"] < first["iterations"]
+        for cid in ("P1", "P2", "P3", "P4"):
+            assert first["components"][cid]["flow_rate"] == pytest.approx(
+                second["components"][cid]["flow_rate"], rel=1e-12)

@@ -28,7 +28,12 @@ class Valve(Component):
         return 1e5 * (q_h / kv_eff) ** 2 * (fluid.density / 1000.0)
 
     def flow_at(self, dp: float, fluid) -> float:
-        """给定压降求流量；全关时任何有限压降下流量为 0。"""
+        """给定压降求流量；全关时任何有限压降下流量为 0。
+
+        解析反演：Q = Kv_eff/3600 · sqrt(|dp|/(1e5·ρ/1000))，零迭代。
+        """
         if self.opening <= 0:
             return 0.0
-        return super().flow_at(dp, fluid)
+        q = (self.kv * self.opening / 3600.0) * math.sqrt(
+            abs(dp) / (1e5 * fluid.density / 1000.0))
+        return math.copysign(q, dp)

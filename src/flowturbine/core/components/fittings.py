@@ -44,6 +44,16 @@ class Fitting(Component):
         v = self.velocity(flow_rate)
         return self.K * fluid.density * v ** 2 / 2.0
 
+    def flow_at(self, dp: float, fluid) -> float:
+        """解析反演：Q = A·sqrt(2|dp|/(K·ρ))，零迭代精确解。
+
+        K=0 时压降恒为 0、反演无意义，退回基类行为（报超出范围）。
+        """
+        if self.K <= 0:
+            return super().flow_at(dp, fluid)
+        q = self.area * math.sqrt(2.0 * abs(dp) / (self.K * fluid.density))
+        return math.copysign(q, dp)
+
 
 class Elbow(Fitting):
     """弯头。angle 为弯曲角度 [度]；rc = 弯曲半径/管径；miter=True 为虾米弯。

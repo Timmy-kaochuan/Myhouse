@@ -86,6 +86,28 @@ class RibbedChannel(Component):
         return f * (self.length / self.hydraulic_diameter) \
             * fluid.density * v ** 2 / 2.0
 
+    def flow_at(self, dp: float, fluid) -> float:
+        """给定压差求流量：摩擦系数不动点迭代（同 Pipe.flow_at）。
+
+        f 只是 Re 的弱函数，由 f 反解 Q 收缩极快，达 1e-13 相对精度
+        仅需数次关联式调用；不收敛时退回基类 brentq 兜底。
+        """
+        if dp == 0:
+            return 0.0
+        coeff = (self.length / self.hydraulic_diameter * fluid.density
+                 / (2.0 * self.flow_area ** 2))
+        target = abs(dp)
+        f = getattr(self, "_f_last", None) or 0.02
+        q = math.sqrt(target / (f * coeff))
+        for _ in range(60):
+            f_new = self.darcy_friction(q, fluid)
+            q_new = math.sqrt(target / (f_new * coeff))
+            if abs(q_new - q) <= 1e-13 * q_new:
+                self._f_last = f_new
+                return math.copysign(q_new, dp)
+            q = q_new
+        return super().flow_at(dp, fluid)  # pragma: no cover - 兜底
+
     # ---------------------------------------------------------------- 换热
     def heat_geometry(self) -> tuple[float, float, float, float]:
         """换热几何：(长度, 水力直径, 流通面积, 换热周长)。"""

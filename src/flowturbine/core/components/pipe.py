@@ -43,3 +43,28 @@ class Pipe(Component):
         v = self.velocity(flow_rate)
         f = self.friction(flow_rate, fluid)
         return f * (self.length / self.diameter) * fluid.density * v ** 2 / 2.0
+
+    def flow_at(self, dp: float, fluid) -> float:
+        """给定压差求流量：摩擦系数不动点迭代（解析反演）。
+
+        dp = f·(L/D)·ρ·Q²/(2A²) 中 f 只是 Re（即 Q）的弱对数函数，
+        由 f 反解 Q 的不动点映射收缩很快，数次迭代即达 1e-13 相对精度，
+        每次迭代仅需一次 fluids 摩擦调用；远快于基类 brentq（约 50 次
+        压降求值）。迭代异常不收敛时退回基类通用反演兜底。
+        """
+        if dp == 0:
+            return 0.0
+        area = math.pi * self.diameter ** 2 / 4.0
+        coeff = (self.length / self.diameter * fluid.density
+                 / (2.0 * area ** 2))
+        target = abs(dp)
+        f = getattr(self, "_f_last", None) or 0.02
+        q = math.sqrt(target / (f * coeff))
+        for _ in range(60):
+            f_new = self.friction(q, fluid)
+            q_new = math.sqrt(target / (f_new * coeff))
+            if abs(q_new - q) <= 1e-13 * q_new:
+                self._f_last = f_new
+                return math.copysign(q_new, dp)
+            q = q_new
+        return super().flow_at(dp, fluid)  # pragma: no cover - 兜底
