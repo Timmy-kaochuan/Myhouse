@@ -278,3 +278,12 @@ def test_canvas_renders_all_glyphs_with_results(qapp):
     finally:
         win._doc.dirty = False
         win.close()
+
+
+def test_fluid_action_reveals_closed_property_dock(window):
+    """属性面板停靠窗被关闭后，工质设置仍会显示面板并载入工质表单。"""
+    window._prop_dock.close()
+    assert window._prop_dock.isHidden()
+    window._action_fluid()
+    assert not window._prop_dock.isHidden()
+    assert window._property._edit_fluid_name.text() == "Water"

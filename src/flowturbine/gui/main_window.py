@@ -157,6 +157,7 @@ class MainWindow(QMainWindow):
         tb.addAction(act("删除选中", self._action_delete))
         tb.addAction(act("自动布局", self._canvas.auto_layout))
         tb.addSeparator()
+        tb.addAction(act("工质设置", self._action_fluid))
         run_act = act("运行仿真", lambda: self._action_run(),
                       style.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
         run_font = run_act.font()
@@ -203,7 +204,7 @@ class MainWindow(QMainWindow):
 
         m_run = self.menuBar().addMenu("仿真(&S)")
         act_fluid = m_run.addAction("工质设置…(&F)")
-        act_fluid.triggered.connect(self._property.show_fluid)
+        act_fluid.triggered.connect(self._action_fluid)
         m_run.addSeparator()
         act_solve = m_run.addAction("运行稳态仿真(&R)")
         act_solve.setShortcut("F5")
@@ -421,6 +422,12 @@ class MainWindow(QMainWindow):
         self._property.show_overview()
 
     # ------------------------------------------------------------ 仿真
+
+    def _action_fluid(self) -> None:
+        """工质设置：表单画在属性面板中，面板被关闭时先把它显示出来。"""
+        self._prop_dock.show()
+        self._prop_dock.raise_()
+        self._property.show_fluid()
 
     def _action_run(self, quiet: bool = False) -> None:
         """运行稳态仿真；quiet=True 时不弹错误对话框（供测试使用）。"""
