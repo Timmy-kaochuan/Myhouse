@@ -316,4 +316,4 @@ def test_fluid_action_reveals_closed_property_dock(window):
     assert window._prop_dock.isHidden()
     window._action_fluid()
     assert not window._prop_dock.isHidden()
-    assert window._property._edit_fluid_name.text() == "Water"
+    assert window._property._edit_fluid_name.currentText() == "Water"

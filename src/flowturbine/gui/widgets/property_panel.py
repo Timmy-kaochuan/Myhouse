@@ -12,6 +12,7 @@ import types
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
@@ -45,6 +46,12 @@ _REQUIRED_DEFAULTS: dict[str, float] = {
     "shutoff_head": 20.0, "rated_flow": 1e-3, "rated_head": 15.0,
     "d_ref": 0.05, "d_upstream": 0.05, "d_downstream": 0.025,
 }
+
+# 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
+_COMMON_FLUIDS = [
+    "Air", "Nitrogen", "CarbonDioxide", "Helium", "Argon",
+    "Water", "R134a",
+]
 
 
 def _param_specs(cls: type) -> list[tuple[str, object, object]]:
@@ -354,15 +361,19 @@ class PropertyPanel(QWidget):
         fluid = self._doc.fluid
         box = QGroupBox("工质")
         form = QFormLayout(box)
-        self._edit_fluid_name = QLineEdit(fluid.name)
-        form.addRow("CoolProp 流体名", self._edit_fluid_name)
+        self._edit_fluid_name = QComboBox()
+        self._edit_fluid_name.addItems(_COMMON_FLUIDS)
+        if fluid.name not in _COMMON_FLUIDS:  # 兼容旧工程的自定义工质
+            self._edit_fluid_name.addItem(fluid.name)
+        self._edit_fluid_name.setCurrentText(fluid.name)
+        form.addRow("工质", self._edit_fluid_name)
         self._edit_fluid_temp = QLineEdit(f"{fluid.temperature:.4g}")
         form.addRow("温度 [K]", self._edit_fluid_temp)
         rpm = getattr(self._doc.network, "rpm", 0.0)
         self._edit_rpm = QLineEdit(f"{rpm:.6g}")
         self._edit_rpm.setPlaceholderText("0 = 静止（不启用旋转效应）")
         form.addRow("转速 [r/min]", self._edit_rpm)
-        note = QLabel("如 Water / Air / R134a，物性由 CoolProp 计算。\n"
+        note = QLabel("下拉选择常用工质，物性由 CoolProp 计算。\n"
                       "转速启用后，填写了内/外半径的元件计入离心增压，"
                       "管道/肋化通道计入科氏力摩擦乘子。")
         note.setWordWrap(True)
@@ -374,7 +385,7 @@ class PropertyPanel(QWidget):
         self._add_stretch()
 
     def _apply_fluid(self) -> None:
-        name = self._edit_fluid_name.text().strip()
+        name = self._edit_fluid_name.currentText().strip()
         try:
             temperature = float(self._edit_fluid_temp.text())
             rpm = float(self._edit_rpm.text().strip() or 0.0)
