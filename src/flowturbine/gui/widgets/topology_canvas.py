@@ -2,9 +2,12 @@
 
 - 节点为圆形图元，可拖动；拖动落点写回 net.nodes[nid]["x"/"y"]，
   随工程文件一并持久化（solver 忽略未知键，无损往返）。
-- 元件按物理功能绘制符号（弯头=弯弧、阀门=蝶阀形、泵=泵壳等，
-  P&ID 惯例），连线上绘制 upstream -> downstream 流向箭头，
-  支持点选。
+- 元件按 ISO/P&ID 惯例绘制功能符号（弯头=四分之一圆弧、阀门=对三角、
+  泵=圆内流向三角、孔板=双竖杠收口、三通=T 型+汇流点等），符号骑在
+  管线上、线宽统一；两端节点圆缘处绘制端口小方块，连线吸附端口，
+  连线上绘制 upstream -> downstream 流向箭头，支持点选。
+- 求解后结果直接上图：元件下方标注 ṁ/Δp、节点下方标注温度
+  （品牌蓝小字），见 TopologyCanvas.set_results()。
 - 与元件树/属性面板双向联动：画布选中 -> 树/属性面板；树选中 -> 画布高亮。
 - 无坐标的节点自动做圆环布局。
 """
@@ -32,7 +35,23 @@ from PySide6.QtWidgets import (
 
 from flowturbine.io.project_io import _PARAM_ALIASES
 
-_RADIUS = 10  # 节点半径 [px]
+_RADIUS = 10    # 节点半径 [px]
+_PORT_SIZE = 5  # 元件端口方块边长 [px]
+_BRAND = QColor("#2563EB")  # 品牌蓝：结果标注文字
+
+# 各符号在局部坐标（+x=流向）下的（沿流向半长, 横向半高），用于标注避让
+_GLYPH_EXTENT = {
+    "Pipe": (0, 0),
+    "RibbedChannel": (18, 7),
+    "Valve": (16, 8),
+    "Pump": (18, 18),
+    "Orifice": (6, 9),
+    "Elbow": (15, 15),
+    "Tee": (6, 14),
+    "Reducer": (18, 10),
+    "Entrance": (18, 10),
+    "Exit": (18, 10),
+}
 
 _TYPE_COLORS = {
     "Pipe": "#37474F",
@@ -96,6 +115,12 @@ class NodeItem(QGraphicsEllipseItem):
         self.setZValue(3)
         label = QGraphicsSimpleTextItem(node_id, self)
         label.setPos(-label.boundingRect().width() / 2, _RADIUS + 2)
+        self._temp_text = QGraphicsSimpleTextItem(self)  # 求解温度标注
+        font = self._temp_text.font()
+        font.setPointSize(8)
+        self._temp_text.setFont(font)
+        self._temp_text.setBrush(QBrush(_BRAND))
+        self._temp_text.hide()
         self.setPos(x, y)
 
     @staticmethod
@@ -109,6 +134,16 @@ class NodeItem(QGraphicsEllipseItem):
     def apply_selected_style(self, selected: bool) -> None:
         self.setPen(QPen(_HIGHLIGHT if selected else _EDGE,
                          3 if selected else 1.5))
+
+    def set_temperature(self, t: float | None) -> None:
+        """挂/清除节点温度标注（品牌蓝小字，位于节点标签下方）。"""
+        if t is None:
+            self._temp_text.hide()
+            return
+        self._temp_text.setText(f"T {t:.4g} K")
+        self._temp_text.setPos(-self._temp_text.boundingRect().width() / 2,
+                               _RADIUS + 15)
+        self._temp_text.show()
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
@@ -125,9 +160,11 @@ class NodeItem(QGraphicsEllipseItem):
 
 
 class ComponentItem(QGraphicsItem):
-    """元件图元：连线 + 流向箭头 + 按类型绘制的功能符号，可选中。
+    """元件图元：端口方块 + 连线 + 流向箭头 + 功能符号 + 结果标注。
 
-    符号画在连线中点、随连线方向旋转（局部坐标 +x = 流动方向）。
+    符号画在连线中点、随连线方向旋转（局部坐标 +x = 流动方向）；
+    端口方块位于两端节点圆缘处，连线吸附端口；求解后经 set_result()
+    在符号下方挂 ṁ/Δp 标注（品牌蓝小字）。
     """
 
     _GLYPH_HALF = 20  # 符号在流动方向上的最大半长 [px]
@@ -146,6 +183,12 @@ class ComponentItem(QGraphicsItem):
         self.label = QGraphicsSimpleTextItem(comp.component_id, self)
         self.label.setBrush(QBrush(QColor(
             _TYPE_COLORS.get(self.type_name, "#37474F"))))
+        self._result_text = QGraphicsSimpleTextItem(self)  # ṁ/Δp 标注
+        font = self._result_text.font()
+        font.setPointSize(8)
+        self._result_text.setFont(font)
+        self._result_text.setBrush(QBrush(_BRAND))
+        self._result_text.hide()
         self.update_line()
 
     def apply_selected_style(self, selected: bool) -> None:
@@ -153,6 +196,26 @@ class ComponentItem(QGraphicsItem):
                  else QColor(_TYPE_COLORS.get(self.type_name, "#37474F")))
         self.label.setBrush(QBrush(color))
         self.update()
+
+    def set_result(self, mass_flow: float | None,
+                   pressure_drop: float | None) -> None:
+        """挂/清除 ṁ/Δp 结果标注（品牌蓝小字，符号下方）。"""
+        if mass_flow is None and pressure_drop is None:
+            self._result_text.hide()
+            self._place_labels()
+            return
+        parts = []
+        if mass_flow is not None:
+            m = abs(mass_flow)
+            parts.append(f"ṁ {m:.3g} kg/s" if m >= 0.1
+                         else f"ṁ {m * 1e3:.3g} g/s")
+        if pressure_drop is not None:
+            dp = abs(pressure_drop)
+            parts.append(f"Δp {dp / 1e3:.3g} kPa" if dp >= 1e3
+                         else f"Δp {dp:.3g} Pa")
+        self._result_text.setText("  ".join(parts))
+        self._result_text.show()
+        self._place_labels()
 
     def _pen(self, color: QColor, width: float) -> QPen:
         pen = QPen(color, width, Qt.PenStyle.DashLine if self.isSelected()
@@ -164,15 +227,39 @@ class ComponentItem(QGraphicsItem):
 
     def update_line(self) -> None:
         self.prepareGeometryChange()
+        self._place_labels()
+
+    def _place_labels(self) -> None:
+        """按连线方向避让符号：ID 标签在上，结果标注在下。"""
         mid_x = (self.up_item.pos().x() + self.down_item.pos().x()) / 2
         mid_y = (self.up_item.pos().y() + self.down_item.pos().y()) / 2
+        hl, hv = _GLYPH_EXTENT.get(self.type_name, (0, 0))
+        theta = math.atan2(self.down_item.pos().y() - self.up_item.pos().y(),
+                           self.down_item.pos().x() - self.up_item.pos().x())
+        extent = hl * abs(math.sin(theta)) + hv * abs(math.cos(theta))
         self.label.setPos(mid_x - self.label.boundingRect().width() / 2,
-                          mid_y - 20)
+                          mid_y - extent - 6
+                          - self.label.boundingRect().height())
+        if self._result_text.isVisible():
+            self._result_text.setPos(
+                mid_x - self._result_text.boundingRect().width() / 2,
+                mid_y + extent + 6)
         self.update()
+
+    def _ports(self) -> tuple[QPointF, QPointF]:
+        """两端端口位置：节点圆缘上、沿连线方向（连线吸附端口）。"""
+        p1, p2 = self.up_item.pos(), self.down_item.pos()
+        dx, dy = p2.x() - p1.x(), p2.y() - p1.y()
+        length = math.hypot(dx, dy)
+        if length < 2 * (_RADIUS + _PORT_SIZE):
+            return p1, p2  # 过短连线：退回节点圆心
+        ux, uy = dx / length, dy / length
+        return (QPointF(p1.x() + ux * _RADIUS, p1.y() + uy * _RADIUS),
+                QPointF(p2.x() - ux * _RADIUS, p2.y() - uy * _RADIUS))
 
     def boundingRect(self) -> QRectF:
         p1, p2 = self.up_item.pos(), self.down_item.pos()
-        return QRectF(p1, p2).normalized().adjusted(-24, -38, 24, 20)
+        return QRectF(p1, p2).normalized().adjusted(-28, -46, 28, 46)
 
     def shape(self) -> QPainterPath:
         p1, p2 = self.up_item.pos(), self.down_item.pos()
@@ -191,11 +278,19 @@ class ComponentItem(QGraphicsItem):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         color = (_HIGHLIGHT if self.isSelected()
                  else QColor(_TYPE_COLORS.get(self.type_name, "#37474F")))
-        p1, p2 = self.up_item.pos(), self.down_item.pos()
+        p1, p2 = self._ports()
 
-        # 主连线
-        painter.setPen(self._pen(color, 2.5))
+        # 主连线（吸附端口）
+        painter.setPen(self._pen(color, 2.2))
         painter.drawLine(p1, p2)
+        # 端口方块：接口末端可视觉识别
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        half = _PORT_SIZE / 2
+        painter.drawRect(QRectF(p1.x() - half, p1.y() - half,
+                                _PORT_SIZE, _PORT_SIZE))
+        painter.drawRect(QRectF(p2.x() - half, p2.y() - half,
+                                _PORT_SIZE, _PORT_SIZE))
         # 流向箭头（upstream -> downstream）
         self._draw_flow_arrows(painter, p1, p2, color)
         # 功能符号（连线中点，随连线方向旋转）
@@ -236,7 +331,7 @@ class ComponentItem(QGraphicsItem):
             # 肋化通道：圆角矩形 + 肋位刻线
             painter.setBrush(QBrush(QColor("white")))
             painter.drawRoundedRect(QRectF(-18, -7, 36, 14), 3, 3)
-            for x in (-12, -4, 4, 12):
+            for x in (-12, -6, 0, 6, 12):
                 painter.drawLine(QPointF(x, -4), QPointF(x, 4))
         elif t == "Valve":
             # 阀门：蝶阀对三角
@@ -246,19 +341,22 @@ class ComponentItem(QGraphicsItem):
             painter.drawPolygon(QPolygonF([
                 QPointF(16, -8), QPointF(16, 8), QPointF(0, 0)]))
         elif t == "Pump":
-            # 泵：泵壳圆 + 指向流动方向的叶轮三角
+            # 泵：泵壳圆（r18）+ 实心三角指向流动方向
             painter.setBrush(QBrush(QColor("white")))
-            painter.drawEllipse(QPointF(0, 0), 11, 11)
+            painter.drawEllipse(QPointF(0, 0), 18, 18)
             painter.setBrush(QBrush(color))
             painter.drawPolygon(QPolygonF([
-                QPointF(9, 0), QPointF(-3, -6), QPointF(-3, 6)]))
+                QPointF(11, 0), QPointF(-7, -9), QPointF(-7, 9)]))
         elif t == "Orifice":
-            # 孔板：中间收口的两道横挡
+            # 孔板：双竖杠 + 收口喉部
             painter.setBrush(QBrush(QColor("white")))
             painter.drawRect(QRectF(-6, -9, 12, 18))
             painter.setPen(self._pen(color, 3))
             painter.drawLine(QPointF(-6, -9), QPointF(-6, 9))
             painter.drawLine(QPointF(6, -9), QPointF(6, 9))
+            painter.setPen(self._pen(color, 2))
+            painter.drawLine(QPointF(-6, -4), QPointF(6, -4))
+            painter.drawLine(QPointF(-6, 4), QPointF(6, 4))
         elif t == "Elbow":
             # 弯头：弯弧（弯曲角跟随元件 angle 参数）+ 出口箭头
             angle = getattr(self.comp, "angle", 90.0)
@@ -282,9 +380,11 @@ class ComponentItem(QGraphicsItem):
                 tip - tangent * 3 - QPointF(tangent.y(), -tangent.x()) * 5,
             ]))
         elif t == "Tee":
-            # 三通：向上支管
+            # 三通：T 型支管 + 汇流节点实心圆点（r4）
             painter.drawLine(QPointF(0, 6), QPointF(0, -14))
             painter.drawLine(QPointF(-6, -14), QPointF(6, -14))
+            painter.setBrush(QBrush(color))
+            painter.drawEllipse(QPointF(0, 0), 4, 4)
         elif t == "Reducer":
             # 变径管：梯形收口（扩径时反向）
             du = getattr(self.comp, "d_upstream", None)
@@ -334,6 +434,7 @@ class TopologyCanvas(QGraphicsView):
         self._node_items: dict[str, NodeItem] = {}
         self._comp_items: dict[str, ComponentItem] = {}
         self._selection: tuple[str, str] | None = None
+        self._result_payload: tuple = (None, None, None)  # (结果, 温度, 密度)
         doc.changed.connect(self.rebuild)
         self.rebuild()
 
@@ -365,6 +466,37 @@ class TopologyCanvas(QGraphicsView):
         self._scene.setSceneRect(
             self._scene.itemsBoundingRect().adjusted(-60, -60, 60, 60))
         self._restore_selection()
+        self._apply_results()
+
+    # ------------------------------------------------------------ 结果标注
+
+    def set_results(self, results: dict | None,
+                    node_temperatures: dict | None = None,
+                    density: float | None = None) -> None:
+        """求解结果上图：元件下方标注 ṁ/Δp，节点下方标注温度。
+
+        results 为 SteadySolver.solve() 返回值；node_temperatures 为
+        ThermalSolver 的节点混合温度 [K]（无则不标注温度）；density
+        [kg/m³] 用于把体积流量换算为质量流量。results=None 清除标注
+        （与结果面板同生命周期：新建/打开工程时由主窗口调用）。
+        """
+        self._result_payload = (results, node_temperatures, density)
+        self._apply_results()
+
+    def _apply_results(self) -> None:
+        """把当前结果载荷套到场景图元上（场景重建后自动重挂）。"""
+        results, temps, density = self._result_payload
+        comps = (results or {}).get("components", {})
+        for cid, item in self._comp_items.items():
+            info = comps.get(cid)
+            if info is None:
+                item.set_result(None, None)
+                continue
+            q = info.get("flow_rate")
+            mdot = abs(q) * density if (q is not None and density) else None
+            item.set_result(mdot, info.get("pressure_drop"))
+        for nid, item in self._node_items.items():
+            item.set_temperature((temps or {}).get(nid))
 
     @staticmethod
     def _auto_layout(net) -> None:

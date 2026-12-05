@@ -23,3 +23,4 @@ htmlcov/
 # 运行时产物
 *.ftproj.bak
 output/
+venv312/

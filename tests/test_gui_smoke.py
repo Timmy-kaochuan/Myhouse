@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from flowturbine.core.components import Pipe, Valve
+from flowturbine.io.project_io import COMPONENT_TYPES
 
 
 @pytest.fixture(scope="module")
@@ -189,3 +190,91 @@ def test_auto_layout_clears_coords(window):
     window._doc.mark_dirty()
     window._canvas.auto_layout()
     assert net.nodes["A"]["x"] != 999.0
+
+
+def test_canvas_result_annotations(qapp):
+    """求解后画布挂 ṁ/Δp 与节点温度标注；新建工程时同步清除。"""
+    from flowturbine.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        net = win._doc.network
+        net.add_node("A", pressure=300000)
+        net.add_node("B", inflow=-0.001)
+        net.add_component(Pipe("P1", "A", "B", length=50, diameter=0.05,
+                               roughness=4.6e-5))
+        win._doc.mark_dirty()
+        win._action_run(quiet=True)
+        canvas = win._canvas
+        item = canvas._comp_items["P1"]
+        assert item._result_text.isVisible()
+        text = item._result_text.text()
+        assert "ṁ" in text and "kg/s" in text and "Δp" in text
+        assert "K" in canvas._node_items["A"]._temp_text.text()
+        assert "K" in canvas._node_items["B"]._temp_text.text()
+
+        win._doc.dirty = False
+        win._action_new()
+        assert canvas._comp_items == {}
+        assert not win._results._comp_table.rowCount()
+    finally:
+        win._doc.dirty = False
+        win.close()
+
+
+def test_canvas_renders_all_glyphs_with_results(qapp):
+    """10 类元件符号 + 端口方块离屏渲染冒烟，结果标注全部上图。"""
+    from flowturbine.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        net = win._doc.network
+        n = 11
+        for i in range(1, n + 1):
+            nid = f"N{i}"
+            if i == 1:
+                net.add_node(nid, pressure=500000)
+            elif i == n:
+                net.add_node(nid, pressure=101325)
+            else:
+                net.add_node(nid)
+            net.nodes[nid]["x"] = 60 + (i - 1) * 110
+            net.nodes[nid]["y"] = 200 if i % 2 else 140
+        chain = [
+            ("Entrance", "EN1", {"diameter": 0.05}),
+            ("Elbow", "E1", {"diameter": 0.05, "angle": 90.0}),
+            ("Pipe", "P1", {"length": 2.0, "diameter": 0.05}),
+            ("RibbedChannel", "RC1",
+             {"length": 0.3, "hydraulic_diameter": 0.012, "flow_area": 1.5e-4}),
+            ("Valve", "V1", {"kv": 10.0}),
+            ("Pump", "PU1",
+             {"shutoff_head": 30.0, "rated_flow": 0.01, "rated_head": 20.0}),
+            ("Orifice", "F1", {"diameter": 0.004, "Cd": 0.7, "count": 5}),
+            ("Tee", "T1", {"diameter": 0.05}),
+            ("Reducer", "R1", {"d_upstream": 0.05, "d_downstream": 0.03}),
+            ("Exit", "EX1", {"diameter": 0.03}),
+        ]
+        for i, (cls_name, cid, kwargs) in enumerate(chain, start=1):
+            cls = COMPONENT_TYPES[cls_name]
+            net.add_component(cls(cid, f"N{i}", f"N{i + 1}", **kwargs))
+        win._doc.mark_dirty()
+        win._action_run(quiet=True)
+
+        canvas = win._canvas
+        assert set(canvas._comp_items) == {cid for _t, cid, _k in chain}
+        for item in canvas._comp_items.values():
+            assert item._result_text.isVisible()
+        for item in canvas._node_items.values():
+            assert item._temp_text.isVisible()
+
+        from PySide6.QtGui import QColor, QImage, QPainter
+
+        img = QImage(1400, 400, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(QColor("white"))
+        painter = QPainter(img)
+        canvas._scene.render(painter)
+        painter.end()
+        assert not img.isNull()
+    finally:
+        win._doc.dirty = False
+        win.close()

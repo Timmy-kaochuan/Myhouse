@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from flowturbine.core.solver.steady import SteadySolver
+from flowturbine.core.thermal.solver import ThermalSolver
 from flowturbine.gui.document import ProjectDocument
 from flowturbine.gui.widgets.property_panel import (
     PropertyPanel,
@@ -245,6 +246,7 @@ class MainWindow(QMainWindow):
         self._doc.new_project()
         self._property.show_overview()
         self._results.clear_results()
+        self._canvas.set_results(None)
 
     def _action_open(self) -> None:
         if not self._confirm_discard():
@@ -259,6 +261,7 @@ class MainWindow(QMainWindow):
             return
         self._property.show_overview()
         self._results.clear_results()
+        self._canvas.set_results(None)
 
     def _action_save(self) -> bool:
         if self._doc.path is None:
@@ -348,13 +351,29 @@ class MainWindow(QMainWindow):
             results = SteadySolver(self._doc.network, self._doc.fluid).solve()
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：求解异常弹窗提示
             self._results.clear_results()
+            self._canvas.set_results(None)
             self.statusBar().showMessage(f"仿真失败：{exc}")
             if not quiet:
                 QMessageBox.critical(self, "仿真失败", str(exc))
             return
         self._results.set_results(results, self._doc.network)
         self._right_tabs.setCurrentWidget(self._results)
+        # 温度场（尽力而为）：用于画布节点温度标注；环网/缺温度源时跳过
+        node_t = None
+        note = ""
+        try:
+            thermal = ThermalSolver(
+                self._doc.network, self._doc.fluid.name,
+                inlet_temperature=self._doc.fluid.temperature).solve()
+            if thermal.converged:
+                node_t = thermal.node_temperatures
+            else:
+                note = "；温度场未收敛，节点温度未标注"
+        except Exception:  # noqa: BLE001  温度场标注失败不阻断稳态结果
+            note = "；温度场未求解（环网或缺少温度源时跳过）"
+        self._canvas.set_results(results, node_t,
+                                 density=self._doc.fluid.density)
         state = "收敛" if results["converged"] else "未收敛"
         self.statusBar().showMessage(
             f"仿真{state}：{results['iterations']} 次迭代，"
-            f"残差 {results['residual']:.3g} m³/s")
+            f"残差 {results['residual']:.3g} m³/s" + note)
