@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
 )
 
-from flowturbine.core.aero import compute_aero
+from flowturbine.core.aero import compute_aero, is_gas
 from flowturbine.core.solver.steady import SteadySolver
 from flowturbine.core.thermal.solver import ThermalSolver
 from flowturbine.gui.document import ProjectDocument
@@ -465,7 +465,9 @@ class MainWindow(QMainWindow):
                 note = "；温度场未收敛，按绝热处理"
         except Exception:  # noqa: BLE001  温度场标注失败不阻断稳态结果
             note = "；无热边界，按绝热处理"
-        if node_t is None:
+        if node_t is None and not is_gas(self._doc.fluid):
+            # 液体绝热：全场温度=工质温度；气体绝热交给 compute_aero
+            # 按 T0−动温 计算当地静温（准一维可压缩）
             node_t = {nid: inlet_t for nid in self._doc.network.nodes}
         aero = compute_aero(self._doc.network, results, self._doc.fluid,
                             node_temperatures=node_t)
@@ -474,6 +476,12 @@ class MainWindow(QMainWindow):
                                  density=self._doc.fluid.density,
                                  aero=aero)
         state = "收敛" if results["converged"] else "未收敛"
+        unit = "kg/s" if results.get("compressible") else "m³/s"
+        extra = ""
+        if results.get("compressible"):
+            extra = "（可压缩）"
+            if results.get("choked"):
+                extra += f"，壅塞孔板: {', '.join(results['choked'])}"
         self.statusBar().showMessage(
-            f"仿真{state}：{results['iterations']} 次迭代，"
-            f"残差 {results['residual']:.3g} m³/s" + note)
+            f"仿真{state}{extra}：{results['iterations']} 次迭代，"
+            f"残差 {results['residual']:.3g} {unit}" + note)

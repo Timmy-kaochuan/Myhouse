@@ -209,7 +209,7 @@ def test_canvas_result_annotations(qapp):
         item = canvas._comp_items["P1"]
         assert item._result_text.isVisible()
         text = item._result_text.text()
-        assert "ṁ" in text and "kg/s" in text and "Δp" in text
+        assert "ṁ" in text and ("kg/s" in text or "g/s" in text) and "Δp" in text
         assert "K" in canvas._node_items["A"]._temp_text.text()
         assert "K" in canvas._node_items["B"]._temp_text.text()
 

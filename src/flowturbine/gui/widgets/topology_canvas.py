@@ -530,7 +530,11 @@ class TopologyCanvas(QGraphicsView):
                 item.set_result(None, None)
                 continue
             q = info.get("flow_rate")
-            mdot = abs(q) * density if (q is not None and density) else None
+            m = info.get("mass_flow")
+            if m is not None:
+                mdot = abs(m)  # 质量流量直接取结果（液体/气体统一）
+            else:
+                mdot = abs(q) * density if (q is not None and density) else None
             item.set_result(mdot, info.get("pressure_drop"),
                             reverse=bool(q is not None and q < 0))
         aero_n = (aero or {}).get("nodes", {})

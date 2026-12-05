@@ -85,8 +85,9 @@ class TestComputeAero:
         res = SteadySolver(net, fluid).solve()
         aero = compute_aero(net, res, fluid)
         c = aero["components"]["P1"]
+        t_mid = 0.5 * (c["T_in"] + c["T_out"])
         assert c["Ma"] == pytest.approx(
-            mach_number(c["v"], 473.15, fluid.gamma, fluid.gas_constant),
+            mach_number(c["v"], t_mid, fluid.gamma, fluid.gas_constant),
             rel=1e-9)
 
 

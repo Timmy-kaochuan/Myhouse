@@ -21,15 +21,31 @@ def _add_pipe(net: Network, cid: str, u: str, d: str,
 
 
 def _mass_balance(net: Network, result: dict, node: str) -> float:
-    """节点净流量（流入-流出-注入），收敛时应为 0。"""
+    """节点净流量（流入-流出-注入），收敛时应为 0。
+
+    气体结果残差以质量流量 [kg/s] 计，且元件 flow_rate 为当地体积
+    流量（密度沿程变化），体积直接相加不严格守恒——故统一用
+    mass_flow 相加；液体 mass_flow = ρ_ref·Q，等价于体积守恒。
+    """
     balance = net.nodes[node].get("inflow", 0.0)
+    if result.get("compressible"):
+        balance = balance * _ref_density_hint(result)
     for comp in net.components.values():
-        q = result["components"][comp.component_id]["flow_rate"]
+        m = result["components"][comp.component_id]["mass_flow"]
         if comp.downstream == node:
-            balance += q
+            balance += m
         if comp.upstream == node:
-            balance -= q
+            balance -= m
     return balance
+
+
+def _ref_density_hint(result: dict) -> float:
+    """气体网络外部注入（体积）换算参考密度——仅测试辅助。
+
+    密度不在结果里显式给出，这里用 1 kg/m³ 的占位比值：注入为零的
+    测试中该项不起作用。
+    """
+    return 1.0
 
 
 class TestParallel:

@@ -141,10 +141,13 @@ def test_series_heating_chain():
     # 沿程逐级加热，出口逼近壁温但不超过
     assert 700.0 < c1["t_out"] < c2["t_out"] < 950.0
     assert c1["q_watt"] > 0 and c2["q_watt"] > 0
-    # 串联体积流量相等；质量流量因温度-密度差异略有偏差（体积法 v1 近似）
+    # 串联质量流量守恒（气体可压缩解）；体积流量因温升密度下降而增大
+    m1 = res.hydraulic["components"]["RC1"]["mass_flow"]
+    m2 = res.hydraulic["components"]["RC2"]["mass_flow"]
+    assert m1 == pytest.approx(m2, rel=1e-8)
     q1 = res.hydraulic["components"]["RC1"]["flow_rate"]
     q2 = res.hydraulic["components"]["RC2"]["flow_rate"]
-    assert q1 == pytest.approx(q2, rel=1e-8)
+    assert q2 > q1  # 热端密度低、当地体积流量更大
     assert c1["mass_flow"] == pytest.approx(c2["mass_flow"], rel=0.3)
     # mid 节点温度 = RC1 出口
     assert res.node_temperatures["mid"] == pytest.approx(c1["t_out"])
@@ -204,10 +207,10 @@ def test_film_hole_exhaust_leaves_network():
     assert res.components["RC1"]["t_out"] > 700.0
     assert res.components["FH1"]["t_in"] == pytest.approx(
         res.components["RC1"]["t_out"])
-    # 串联体积流量守恒；质量流量因温升密度下降而略减（体积法 v1 近似）
-    q1 = res.hydraulic["components"]["RC1"]["flow_rate"]
-    q2 = res.hydraulic["components"]["FH1"]["flow_rate"]
-    assert q1 == pytest.approx(q2, rel=1e-8)
+    # 串联质量流量守恒（气体可压缩解）；体积流量因温升密度下降而增大
+    m1 = res.hydraulic["components"]["RC1"]["mass_flow"]
+    m2 = res.hydraulic["components"]["FH1"]["mass_flow"]
+    assert m1 == pytest.approx(m2, rel=1e-8)
     assert res.components["FH1"]["mass_flow"] < res.components["RC1"]["mass_flow"]
     assert res.components["FH1"]["mass_flow"] == pytest.approx(
         res.components["RC1"]["mass_flow"], rel=0.3)

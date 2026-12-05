@@ -1,9 +1,30 @@
 """稳态求解器：串联回路（一维求根）与通用管网（节点法 Newton-Raphson）。"""
 
+import math
+
 import numpy as np
 from scipy.optimize import brentq
 
+from flowturbine.core.aero import is_gas
+from flowturbine.core.components import Orifice
 from flowturbine.core.network import Network
+
+
+class _DensityFluid:
+    """以当地密度覆盖工质密度的轻量代理（其余物性委托原工质）。
+
+    所有元件压降公式对密度线性：把 ρ 换成当地静压/静温下的理想气体
+    密度，即可在不动元件代码的前提下引入准一维可压缩效应。
+    """
+
+    def __init__(self, base, density: float) -> None:
+        self._base = base
+        self._rho = density
+
+    density = property(lambda self: self._rho)
+
+    def __getattr__(self, name: str):
+        return getattr(self._base, name)
 
 
 class SteadySolver:
@@ -40,10 +61,17 @@ class SteadySolver:
         self.network = network
         self.fluid = fluid
         self.max_iter = max_iter
-        self.tol = tol    # 节点残差绝对容限 [m^3/s]
+        self.tol = tol    # 节点残差绝对容限：液体 [m³/s] / 气体 [kg/s]
         self.rtol = rtol  # 相对容限：残差 / 最大元件流量 [-]
         self._total_bc = {}    # {节点: 总压边界值}（静压未给时启用）
         self._bc_static = {}   # 总压边界换算出的当前静压估计
+        # 可压缩（准一维）：气体（密度 < 100 kg/m³）自动启用——残差与
+        # 元件流量按质量流量 [kg/s] 计，密度取当地静压/静温（理想气
+        # 体），孔板含壅塞；液体保持体积流量 [m³/s] 路径不变
+        self._is_gas = is_gas(fluid)
+        self._t0_ref = fluid.temperature   # 网络参考总温（单一总温边界时更新）
+        self._choked = set()               # 壅塞孔板 id
+        self._q_local = {}                 # 元件当地体积流量缓存（结果装配用）
 
     def _boundary_pressure(self, nid: str) -> float:
         """边界节点有效静压：总压边界用换算值，其余用节点静压。"""
@@ -71,13 +99,33 @@ class SteadySolver:
             raise ValueError("要求 inlet 压力高于 outlet")
 
         def residual(q: float) -> float:
-            return sum(c.pressure_drop(q, self.fluid) for c in path) - dp_total
+            return sum(c.pressure_drop(q, proxy) for c in path) - dp_total
 
-        q = brentq(residual, self.Q_MIN, self.Q_MAX, xtol=1e-12, rtol=1e-12)
+        # 可压缩：当地密度外层定点迭代（压降用当地 ρ 重估）
+        self._setup_compressible()
+        rho = self.fluid.density
+        proxy = self.fluid
+        for _ in range(4):
+            proxy = _DensityFluid(self.fluid, rho) if self._is_gas else self.fluid
+            q = brentq(residual, self.Q_MIN, self.Q_MAX, xtol=1e-12, rtol=1e-12)
+            if not self._is_gas:
+                break
+            v_max = 0.0
+            for c in path:
+                if hasattr(c, "velocity"):
+                    v_max = max(v_max, c.velocity(q))
+            rho_new = self._local_density(0.5 * (p_in + p_out), v_max,
+                                          self.fluid)
+            if abs(rho_new - rho) <= 1e-4 * max(rho, 1e-12):
+                rho = rho_new
+                break
+            rho = 0.5 * rho + 0.5 * rho_new
 
         components = {}
         for comp in path:
-            info = {"pressure_drop": comp.pressure_drop(q, self.fluid)}
+            info = {"pressure_drop": comp.pressure_drop(q, proxy),
+                    "flow_rate": q,
+                    "mass_flow": rho * q}
             if hasattr(comp, "velocity"):
                 info["velocity"] = comp.velocity(q)
             if hasattr(comp, "friction"):
@@ -109,6 +157,10 @@ class SteadySolver:
         idx = {n: i for i, n in enumerate(unknown)}
         inflow = np.array([self.network.nodes[n].get("inflow", 0.0)
                            for n in unknown])
+        self._setup_compressible()
+        if self._is_gas:
+            # 外部注入按体积流量给出：乘参考密度换算为质量流量 [kg/s]
+            inflow = inflow * self.fluid.density
 
         if not known and not inflow.any():
             raise ValueError("至少需要一个压力边界节点或带外部注入(inflow)的节点")
@@ -237,8 +289,11 @@ class SteadySolver:
         for comp in self.network.components.values():
             fluid = self._fluid_for(comp, fluid_map)
             dp = node_pressures[comp.upstream] - node_pressures[comp.downstream]
-            q = comp.flow_at(dp, fluid)
-            info = {"flow_rate": q, "pressure_drop": dp}
+            m = self._comp_mass_flow(comp, node_pressures[comp.upstream],
+                                     node_pressures[comp.downstream], fluid)
+            q = self._q_local.get(
+                comp.component_id, m / fluid.density if m else 0.0)
+            info = {"flow_rate": q, "mass_flow": m, "pressure_drop": dp}
             if hasattr(comp, "velocity"):
                 info["velocity"] = comp.velocity(abs(q))
             components[comp.component_id] = info
@@ -247,6 +302,8 @@ class SteadySolver:
             "converged": converged,
             "iterations": iterations,
             "residual": residual,
+            "compressible": self._is_gas,
+            "choked": sorted(self._choked),
             "node_pressures": node_pressures,
             "components": components,
         }
@@ -256,6 +313,88 @@ class SteadySolver:
         if fluid_map:
             return fluid_map.get(comp.component_id, self.fluid)
         return self.fluid
+
+    # ---------------------------------------------------------------- 可压缩
+
+    def _setup_compressible(self) -> None:
+        """参考总温与壅塞集合：单一总温边界节点作进口总温。"""
+        t0s = [float(props["total_temperature"])
+               for props in self.network.nodes.values()
+               if props.get("total_temperature") is not None]
+        self._t0_ref = t0s[0] if len(t0s) == 1 else self.fluid.temperature
+        self._choked = set()
+        self._q_local = {}
+
+    def _local_density(self, p_avg: float, v: float, fluid) -> float:
+        """当地密度 = p̄/(R·T)，T = T0 − v²/2cp（绝热）。"""
+        t_loc = max(self._t0_ref - v * v / (2.0 * fluid.cp), 30.0)
+        return p_avg / (fluid.gas_constant * t_loc)
+
+    def _orifice_mass_flow(self, comp: Orifice, p_up: float, p_dn: float,
+                           fluid) -> float:
+        """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）。
+
+        理想气体通过节流孔：亚临界用等熵膨胀公式，p2/p1 低于临界压比
+        时流量饱和（壅塞）。进口静温 T1 = T0 − v1²/2cp 定点迭代。
+        """
+        gamma = fluid.gamma
+        r_gas = fluid.gas_constant
+        dp = p_up - p_dn
+        sign = 1.0 if dp >= 0 else -1.0
+        p1, p2 = (p_up, p_dn) if dp >= 0 else (p_dn, p_up)
+        if p1 <= 0.0 or p2 <= 0.0:
+            raise ValueError(
+                f"孔板 {comp.component_id} 出现非正压力，可压缩模式要求"
+                "节点静压为正（请检查边界条件）")
+        ratio = p2 / p1
+        crit = (2.0 / (gamma + 1.0)) ** (gamma / (gamma - 1.0))
+        mdot = 0.0
+        t1 = self._t0_ref
+        for _ in range(3):
+            rho1 = p1 / (r_gas * t1)
+            v1 = abs(mdot) / (rho1 * comp.area) if mdot else 0.0
+            t1 = max(self._t0_ref - v1 * v1 / (2.0 * fluid.cp), 30.0)
+            if ratio <= crit:
+                mdot = (comp.Cd * comp.area * p1
+                        * math.sqrt(gamma / r_gas / t1)
+                        * crit ** ((gamma + 1.0) / (2.0 * (gamma - 1.0))))
+                self._choked.add(comp.component_id)
+            else:
+                x = ratio ** (2.0 / gamma) - ratio ** ((gamma + 1.0) / gamma)
+                mdot = (comp.Cd * comp.area * p1
+                        * math.sqrt(2.0 * gamma / (r_gas * t1 * (gamma - 1.0))
+                                    * x))
+        rho1 = p1 / (r_gas * t1)
+        self._q_local[comp.component_id] = sign * abs(mdot) / rho1
+        return sign * mdot
+
+    def _comp_mass_flow(self, comp, p_up: float, p_dn: float, fluid) -> float:
+        """元件质量流量 [kg/s]（带符号，上游->下游为正）。
+
+        液体：ρ_ref·Q(dp)。气体（孔板以外）：所有压降公式对密度线性，
+        用当地密度代理定点迭代 2-5 轮——压降用当地 ρ 重估、当地流速
+        算动温、理想气体更新密度，收敛即为准一维可压缩解。
+        """
+        dp = p_up - p_dn
+        if not self._is_gas:
+            q = comp.flow_at(dp, fluid)
+            self._q_local[comp.component_id] = q  # 变物性 fluid_map 时密度≠参考
+            return fluid.density * q
+        if isinstance(comp, Orifice):
+            return self._orifice_mass_flow(comp, p_up, p_dn, fluid)
+        p_avg = 0.5 * (p_up + p_dn)
+        rho = fluid.density
+        q = 0.0
+        for _ in range(5):
+            q = comp.flow_at(dp, _DensityFluid(fluid, rho))
+            v = comp.velocity(abs(q)) if hasattr(comp, "velocity") else 0.0
+            rho_new = self._local_density(p_avg, v, fluid)
+            if abs(rho_new - rho) <= 1e-4 * max(rho, 1e-12):
+                rho = rho_new
+                break
+            rho = 0.5 * rho + 0.5 * rho_new
+        self._q_local[comp.component_id] = q
+        return rho * q
 
     def _node_sets(self) -> tuple[list, list]:
         """划分压力边界节点与未知压力节点。
@@ -286,34 +425,47 @@ class SteadySolver:
         p_all.update({n: p_vec[i] for n, i in idx.items()})
         return p_all
 
+    def _comp_flow(self, comp, p_up: float, p_dn: float, fluid) -> float:
+        """残差/雅可比用流量：气体 kg/s（质量守恒），液体 m³/s（体积守恒）。
+
+        液体回到体积单位以保持历史行为（容差语义不变）；气体质量
+        流量由 _comp_mass_flow 给出。
+        """
+        if not self._is_gas:
+            q = comp.flow_at(p_up - p_dn, fluid)
+            self._q_local[comp.component_id] = q
+            return q
+        return self._comp_mass_flow(comp, p_up, p_dn, fluid)
+
     def _max_flow(self, p_vec, idx: dict, known_set: set,
                   fluid_map: dict | None = None) -> float:
-        """当前节点压力下各元件体积流量绝对值的最大值 [m^3/s]。"""
+        """当前节点压力下各元件流量绝对值的最大值（液体 m³/s，气体 kg/s）。"""
         p_all = self._pressures(p_vec, idx, known_set)
-        return max((abs(comp.flow_at(p_all[comp.upstream] - p_all[comp.downstream],
-                                    self._fluid_for(comp, fluid_map)))
+        return max((abs(self._comp_flow(
+                    comp, p_all[comp.upstream], p_all[comp.downstream],
+                    self._fluid_for(comp, fluid_map)))
                     for comp in self.network.components.values()), default=0.0)
 
     def _residuals(self, p_vec: np.ndarray, idx: dict,
                    known_set: set, inflow: np.ndarray,
                    fluid_map: dict | None = None) -> np.ndarray:
-        """未知节点质量守恒残差 [m^3/s]。"""
+        """未知节点守恒残差：液体 [m³/s]（体积），气体 [kg/s]（质量）。"""
         p_all = self._pressures(p_vec, idx, known_set)
         F = np.zeros(len(idx))
         for comp in self.network.components.values():
             fluid = self._fluid_for(comp, fluid_map)
-            q = comp.flow_at(p_all[comp.upstream] - p_all[comp.downstream],
-                             fluid)
+            f = self._comp_flow(comp, p_all[comp.upstream],
+                                p_all[comp.downstream], fluid)
             iu, idn = idx.get(comp.upstream), idx.get(comp.downstream)
             if iu is not None:
-                F[iu] -= q  # 流出未知上游节点
+                F[iu] -= f  # 流出未知上游节点
             if idn is not None:
-                F[idn] += q  # 流入未知下游节点
+                F[idn] += f  # 流入未知下游节点
         return F + inflow
 
     def _jacobian(self, p_vec: np.ndarray, idx: dict, known_set: set,
                   fluid_map: dict | None = None) -> np.ndarray:
-        """数值雅可比：dF_i/dp_j，由元件 Q(dp) 曲线中心差分组装。"""
+        """数值雅可比：dF_i/dp_j，由元件流量曲线中心差分组装。"""
         p_all = self._pressures(p_vec, idx, known_set)
         J = np.zeros((len(idx), len(idx)))
         for comp in self.network.components.values():
@@ -325,16 +477,18 @@ class SteadySolver:
             # 步长随压差缩放：近零阻尼元件的压差可低至 1e-5 Pa，固定
             # 1 Pa 步长会把 dQ/dp 低估几个量级，使迭代停滞
             h = max(1e-6, 1e-4 * abs(dp))  # Pa，差分步长
-            dq = (comp.flow_at(dp + h, fluid)
-                  - comp.flow_at(dp - h, fluid)) / (2.0 * h)
-            # q = Q(p_up - p_down)：dq/dp_up = +dq, dq/dp_down = -dq
-            # F[u] -= q, F[d] += q
+            df = (self._comp_flow(comp, p_all[comp.upstream] + h,
+                                  p_all[comp.downstream], fluid)
+                  - self._comp_flow(comp, p_all[comp.upstream] - h,
+                                    p_all[comp.downstream], fluid)) / (2.0 * h)
+            # f = F(p_up - p_down)：df/dp_up = +df, df/dp_down = -df
+            # F[u] -= f, F[d] += f
             if iu is not None:
-                J[iu, iu] -= dq
+                J[iu, iu] -= df
                 if idn is not None:
-                    J[iu, idn] += dq
+                    J[iu, idn] += df
             if idn is not None:
-                J[idn, idn] -= dq
+                J[idn, idn] -= df
                 if iu is not None:
-                    J[idn, iu] += dq
+                    J[idn, iu] += df
         return J

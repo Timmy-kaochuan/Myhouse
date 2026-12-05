@@ -17,6 +17,16 @@ import math
 _RU = 8.31446  # 普适气体常数 [J/(mol·K)]
 
 
+def is_gas(fluid) -> bool:
+    """气体判据：密度 < 100 kg/m³。
+
+    液体按 cp/(cp−R) 算出的 gamma 无物理意义（水约 1.12），不能用
+    gamma 区分相态；密度阈值对空气/蒸汽/燃气（~1 kg/m³）与液体
+    （~1000 kg/m³）有 3 个量级的间隔，判据稳健。
+    """
+    return fluid.density < 100.0
+
+
 def mach_number(v: float, t_static: float, gamma: float, r_gas: float) -> float:
     """马赫数 Ma = v/sqrt(γRT)。"""
     if t_static <= 0:
@@ -57,6 +67,15 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
     gamma = fluid.gamma
     r_gas = fluid.gas_constant
     t_default = fluid.temperature
+    gas = is_gas(fluid)
+
+    def _temps(nid: str, v: float) -> tuple[float, float]:
+        """(静温, 总温)：绝热回退时 T0=参考总温，气体静温 T=T0−v²/2cp。"""
+        if node_temperatures is None:
+            t0 = t_default
+            return (t0 - v * v / (2.0 * cp) if gas else t0), t0
+        t_s = node_temperatures.get(nid, t_default)
+        return t_s, (total_temperature(t_s, v, cp) if gas else t_s)
 
     flows = {cid: info.get("flow_rate", 0.0)
              for cid, info in results.get("components", {}).items()}
@@ -68,10 +87,8 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
         cid = comp.component_id
         q = abs(flows.get(cid, 0.0))
         v = comp.velocity(q) if hasattr(comp, "velocity") else 0.0
-        t_in = (node_temperatures or {}).get(comp.upstream, t_default)
-        t_out = (node_temperatures or {}).get(comp.downstream, t_in)
-        t0_in = total_temperature(t_in, v, cp)
-        t0_out = total_temperature(t_out, v, cp)
+        t_in, t0_in = _temps(comp.upstream, v)
+        t_out, t0_out = _temps(comp.downstream, v)
         p_up = results.get("node_pressures", {}).get(comp.upstream)
         p_dn = results.get("node_pressures", {}).get(comp.downstream)
         ma = mach_number(v, 0.5 * (t_in + t_out), gamma, r_gas)
@@ -93,10 +110,10 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
     node_aero: dict = {}
     for nid, props in network.nodes.items():
         p_s = results.get("node_pressures", {}).get(nid)
-        t_s = (node_temperatures or {}).get(nid, t_default)
         v_ref = node_velocity.get(nid, 0.0)
+        t_s, t0 = _temps(nid, v_ref)
         info = {"p_s": p_s, "T_s": t_s, "v_ref": v_ref,
-                "T0": total_temperature(t_s, v_ref, cp),
+                "T0": t0,
                 "P0": None,
                 "is_total_bc": props.get("total_pressure") is not None
                 or props.get("total_temperature") is not None}
