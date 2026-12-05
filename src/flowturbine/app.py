@@ -18,7 +18,7 @@ def _win_taskbar_icon() -> None:
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
             "FlowTurbine.Application")
-    except Exception:  # noqa: BLE001 - 失败仅影响任务栏图标，不阻断启动
+    except Exception:  # noqa: S110, BLE001 - 失败仅影响任务栏图标，不阻断启动
         pass
 
 
