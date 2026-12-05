@@ -96,6 +96,7 @@ function setStatus(msg, busy) {
 }
 function appendLog(msg) {
   const el = document.getElementById("log");
+  if (el.hidden) el.hidden = false;
   el.textContent += msg + "\n";
   el.scrollTop = el.scrollHeight;
 }
