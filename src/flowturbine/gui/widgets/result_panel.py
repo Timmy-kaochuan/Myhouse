@@ -1,5 +1,6 @@
 """结果面板：稳态求解结果的表格展示（节点压力 + 元件结果）。"""
 
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -10,6 +11,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+_REVERSE_FLOW = QBrush(QColor("#DC2626"))  # 倒灌（负流量）提示色
 
 
 def _fmt(value) -> str:
@@ -71,7 +74,12 @@ class ResultPanel(QWidget):
             type_name = type(comp).__name__ if comp is not None else ""
             self._comp_table.setItem(row, 0, QTableWidgetItem(cid))
             self._comp_table.setItem(row, 1, QTableWidgetItem(type_name))
-            self._comp_table.setItem(row, 2, QTableWidgetItem(_fmt(info.get("flow_rate"))))
+            q = info.get("flow_rate")
+            flow_item = QTableWidgetItem(_fmt(q))
+            if q is not None and q < 0:
+                flow_item.setText(_fmt(q) + "（倒灌）")  # 实际流向与建模方向相反
+                flow_item.setForeground(_REVERSE_FLOW)
+            self._comp_table.setItem(row, 2, flow_item)
             self._comp_table.setItem(row, 3, QTableWidgetItem(_fmt(info.get("velocity"))))
             self._comp_table.setItem(row, 4, QTableWidgetItem(_fmt(info.get("pressure_drop"))))
             self._comp_table.setItem(row, 5,

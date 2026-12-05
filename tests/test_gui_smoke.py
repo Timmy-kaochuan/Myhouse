@@ -222,6 +222,36 @@ def test_canvas_result_annotations(qapp):
         win.close()
 
 
+def test_canvas_reverse_flow_annotation(qapp):
+    """负流量（倒灌）：标注追加“倒灌”转警示红，箭头翻转，表格同步标记。"""
+    from flowturbine.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        net = win._doc.network
+        net.add_node("A", pressure=300000)
+        net.add_node("B", pressure=310000)  # 下游压力更高 -> 倒灌
+        net.add_component(Pipe("P1", "A", "B", length=50, diameter=0.05,
+                               roughness=4.6e-5))
+        win._doc.mark_dirty()
+        win._action_run(quiet=True)
+        canvas = win._canvas
+        item = canvas._comp_items["P1"]
+        assert item._result_text.isVisible()
+        assert item._reverse_flow
+        assert "倒灌" in item._result_text.text()
+        cell = win._results._comp_table.item(0, 2)
+        assert "倒灌" in cell.text()
+
+        # 清除结果后恢复正向默认样式
+        canvas.set_results(None)
+        assert not item._reverse_flow
+        assert not item._result_text.isVisible()
+    finally:
+        win._doc.dirty = False
+        win.close()
+
+
 def test_canvas_renders_all_glyphs_with_results(qapp):
     """10 类元件符号 + 端口方块离屏渲染冒烟，结果标注全部上图。"""
     from flowturbine.gui.main_window import MainWindow

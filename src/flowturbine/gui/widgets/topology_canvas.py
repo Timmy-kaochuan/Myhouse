@@ -38,6 +38,7 @@ from flowturbine.io.project_io import _PARAM_ALIASES
 _RADIUS = 10    # 节点半径 [px]
 _PORT_SIZE = 5  # 元件端口方块边长 [px]
 _BRAND = QColor("#2563EB")  # 品牌蓝：结果标注文字
+_REVERSE = QColor("#DC2626")  # 倒灌：负流量标注与箭头提示
 
 # 各符号在局部坐标（+x=流向）下的（沿流向半长, 横向半高），用于标注避让
 _GLYPH_EXTENT = {
@@ -189,6 +190,7 @@ class ComponentItem(QGraphicsItem):
         self._result_text.setFont(font)
         self._result_text.setBrush(QBrush(_BRAND))
         self._result_text.hide()
+        self._reverse_flow = False  # 实际流向与建模方向相反（负流量）
         self.update_line()
 
     def apply_selected_style(self, selected: bool) -> None:
@@ -198,11 +200,21 @@ class ComponentItem(QGraphicsItem):
         self.update()
 
     def set_result(self, mass_flow: float | None,
-                   pressure_drop: float | None) -> None:
-        """挂/清除 ṁ/Δp 结果标注（品牌蓝小字，符号下方）。"""
+                   pressure_drop: float | None,
+                   reverse: bool = False) -> None:
+        """挂/清除 ṁ/Δp 结果标注（品牌蓝小字，符号下方）。
+
+        reverse=True 表示实际流向与建模方向相反（负流量，如气膜孔
+        倒灌）：标注追加"倒灌"并转为警示红，连线箭头同步翻转。
+        """
+        self._reverse_flow = bool(reverse and
+                                  (mass_flow is not None or
+                                   pressure_drop is not None))
         if mass_flow is None and pressure_drop is None:
+            self._reverse_flow = False
             self._result_text.hide()
             self._place_labels()
+            self.update()
             return
         parts = []
         if mass_flow is not None:
@@ -213,9 +225,14 @@ class ComponentItem(QGraphicsItem):
             dp = abs(pressure_drop)
             parts.append(f"Δp {dp / 1e3:.3g} kPa" if dp >= 1e3
                          else f"Δp {dp:.3g} Pa")
+        if self._reverse_flow:
+            parts.append("倒灌")
         self._result_text.setText("  ".join(parts))
+        self._result_text.setBrush(
+            QBrush(_REVERSE if self._reverse_flow else _BRAND))
         self._result_text.show()
         self._place_labels()
+        self.update()
 
     def _pen(self, color: QColor, width: float) -> QPen:
         pen = QPen(color, width, Qt.PenStyle.DashLine if self.isSelected()
@@ -291,8 +308,11 @@ class ComponentItem(QGraphicsItem):
                                 _PORT_SIZE, _PORT_SIZE))
         painter.drawRect(QRectF(p2.x() - half, p2.y() - half,
                                 _PORT_SIZE, _PORT_SIZE))
-        # 流向箭头（upstream -> downstream）
-        self._draw_flow_arrows(painter, p1, p2, color)
+        # 流向箭头（upstream -> downstream；倒灌时随实际流向翻转）
+        if self._reverse_flow:
+            self._draw_flow_arrows(painter, p2, p1, color)
+        else:
+            self._draw_flow_arrows(painter, p1, p2, color)
         # 功能符号（连线中点，随连线方向旋转）
         painter.save()
         painter.translate((p1.x() + p2.x()) / 2, (p1.y() + p2.y()) / 2)
@@ -494,7 +514,8 @@ class TopologyCanvas(QGraphicsView):
                 continue
             q = info.get("flow_rate")
             mdot = abs(q) * density if (q is not None and density) else None
-            item.set_result(mdot, info.get("pressure_drop"))
+            item.set_result(mdot, info.get("pressure_drop"),
+                            reverse=bool(q is not None and q < 0))
         for nid, item in self._node_items.items():
             item.set_temperature((temps or {}).get(nid))
 
