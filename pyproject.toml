@@ -28,5 +28,8 @@ flowturbine = "flowturbine.app:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+flowturbine = ["gui/assets/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

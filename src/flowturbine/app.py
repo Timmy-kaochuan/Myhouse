@@ -10,6 +10,9 @@ def main() -> None:
     环境变量 FLOWTURBINE_SMOKE=1 时启动后 300ms 自动退出并打印
     确认输出，用于打包产物与部署环境的无人值守自检。
     """
+    from importlib.resources import files
+
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from flowturbine.gui.main_window import MainWindow
@@ -18,6 +21,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("FlowTurbine")
     app.setOrganizationName("FlowTurbine")
+    app.setWindowIcon(QIcon(str(files("flowturbine.gui").joinpath("assets/icon.png"))))
     app.setStyleSheet(THEME_QSS)
 
     window = MainWindow()
