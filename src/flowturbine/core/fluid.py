@@ -17,16 +17,33 @@ class Fluid:
         self.name = name
         self.temperature = temperature  # K
         self.pressure = pressure        # Pa
+        self._prop_cache: tuple | None = None  # ((T, P), {物性码: 值})
+
+    def _props(self, key: str) -> float:
+        """取物性并按 (T, P) 缓存。
+
+        CoolProp 单次调用约 2-4 ms，而水力求解一次要访问物性数千次
+        ——不缓存时一次求解白白耗掉数秒。物性是 (T, P) 的纯函数，
+        以二者为键缓存：改 temperature/pressure 后自动失效重取。
+        """
+        state = (self.temperature, self.pressure)
+        if self._prop_cache is None or self._prop_cache[0] != state:
+            self._prop_cache = (state, {})
+        values = self._prop_cache[1]
+        if key not in values:
+            values[key] = PropsSI(key, "T", self.temperature,
+                                  "P", self.pressure, self.name)
+        return values[key]
 
     @property
     def density(self) -> float:
         """密度 [kg/m^3]。"""
-        return PropsSI("D", "T", self.temperature, "P", self.pressure, self.name)
+        return self._props("D")
 
     @property
     def viscosity(self) -> float:
         """动力粘度 [Pa·s]。"""
-        return PropsSI("V", "T", self.temperature, "P", self.pressure, self.name)
+        return self._props("V")
 
     @property
     def kinematic_viscosity(self) -> float:
@@ -36,12 +53,12 @@ class Fluid:
     @property
     def cp(self) -> float:
         """定压比热容 [J/(kg·K)]。"""
-        return PropsSI("C", "T", self.temperature, "P", self.pressure, self.name)
+        return self._props("C")
 
     @property
     def conductivity(self) -> float:
         """导热系数 [W/(m·K)]。"""
-        return PropsSI("L", "T", self.temperature, "P", self.pressure, self.name)
+        return self._props("L")
 
     @property
     def prandtl(self) -> float:
