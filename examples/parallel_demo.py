@@ -40,7 +40,7 @@ def main() -> None:
     print("FlowTurbine 算例：并联支路 + 环网（节点法 Newton-Raphson）")
     print("=" * 66)
     print(f"工质    : {water.name} @ {water.temperature - 273.15:.0f} °C")
-    print(f"边界    : supply = 5.0 bar -> return = 3.0 bar")
+    print("边界    : supply = 5.0 bar -> return = 3.0 bar")
 
     result = SteadySolver(net, water).solve()
 

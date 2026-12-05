@@ -11,11 +11,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from examples.parallel_demo import build_demo_network
 from flowturbine.core.fluid import Fluid
 from flowturbine.core.solver.steady import SteadySolver
 from flowturbine.io.project_io import load_project, save_project
-
-from examples.parallel_demo import build_demo_network
 
 PROJECT_PATH = "demo_project.ftproj.json"
 

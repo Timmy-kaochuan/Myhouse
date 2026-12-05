@@ -9,6 +9,7 @@ from flowturbine.core.components.fittings import (
     Reducer,
     Tee,
 )
+from flowturbine.core.components.orifice import Orifice
 from flowturbine.core.components.pipe import Pipe
 from flowturbine.core.components.pump import Pump
 from flowturbine.core.components.valve import Valve
@@ -19,6 +20,7 @@ __all__ = [
     "Entrance",
     "Exit",
     "Fitting",
+    "Orifice",
     "Pipe",
     "Pump",
     "Reducer",
