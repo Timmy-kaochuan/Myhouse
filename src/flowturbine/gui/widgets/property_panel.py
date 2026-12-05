@@ -82,6 +82,11 @@ def _make_editor(default: object, annotation: object):
         box = QCheckBox()
         box.setChecked(bool(default))
         return box, box.isChecked
+    if annotation is str:
+        edit = QLineEdit()
+        if default is not inspect.Parameter.empty and default is not None:
+            edit.setText(str(default))
+        return edit, edit.text
     if isinstance(annotation, types.UnionType):  # float | None
         edit = QLineEdit()
         edit.setPlaceholderText("留空 = 自动/默认")
@@ -219,12 +224,14 @@ class PropertyPanel(QWidget):
         aliases = _PARAM_ALIASES.get(self._cls.__name__, {})
         for name, default, annotation in _param_specs(self._cls):
             widget, getter = _make_editor(default, annotation)
+            current = getattr(comp, aliases.get(name, name), None)
             if isinstance(widget, QCheckBox):
-                widget.setChecked(bool(getattr(comp, aliases.get(name, name))))
+                widget.setChecked(bool(current))
             elif isinstance(widget, QDoubleSpinBox):
-                current = getattr(comp, aliases.get(name, name), None)
                 if current is not None:
                     widget.setValue(float(current))
+            elif annotation is str and current is not None:
+                widget.setText(str(current))
             # 可选参数（如 fd/变径角）一律留空表示“自动”，不回填计算值
             unit = _UNITS.get(name)
             label = f"{name} [{unit}]" if unit else name

@@ -58,7 +58,7 @@ class MainWindow(QMainWindow):
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["对象", "ID / 类型"])
-        self._tree.setColumnWidth(0, 70)
+        self._tree.setColumnWidth(0, 120)
         self._tree.itemSelectionChanged.connect(self._on_tree_selection)
 
         self._property = PropertyPanel(self._doc)

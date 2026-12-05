@@ -88,6 +88,22 @@ def test_optional_param_keeps_auto(window):
     assert net.components["E-001"].fd == pytest.approx(auto_fd)
 
 
+def test_property_panel_string_param(window):
+    """字符串参数（如 RibbedChannel.correlation）用文本框，选中不崩溃。"""
+    from flowturbine.core.components import RibbedChannel
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(RibbedChannel("RC1", "A", "B", length=0.2,
+                                    hydraulic_diameter=0.012,
+                                    flow_area=1.5e-4))
+    window._property.show_component("RC1")  # 修复前：float() 转换崩溃
+    widget, getter = window._property._param_editors["correlation"]
+    assert widget.text() == "han_1988_orthogonal"
+    assert getter() == "han_1988_orthogonal"
+
+
 def test_run_simulation_populates_tables(window):
     net = window._doc.network
     net.add_node("A", pressure=300000)

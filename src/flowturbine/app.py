@@ -13,10 +13,12 @@ def main() -> None:
     from PySide6.QtWidgets import QApplication
 
     from flowturbine.gui.main_window import MainWindow
+    from flowturbine.gui.theme import THEME_QSS
 
     app = QApplication(sys.argv)
     app.setApplicationName("FlowTurbine")
     app.setOrganizationName("FlowTurbine")
+    app.setStyleSheet(THEME_QSS)
 
     window = MainWindow()
     window.show()
