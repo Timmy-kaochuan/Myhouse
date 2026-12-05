@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowTurbine 在线试用</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js"></script>
+</head>
+<body>
+<header>
+  <img src="icon.png" alt="FlowTurbine" width="44" height="44">
+  <div>
+    <h1>FlowTurbine <span class="badge">在线试用</span></h1>
+    <p>透平叶片冷却 / 管网系统一维仿真 —— Python 引擎经 Pyodide 在你的浏览器本地运行，数据不出设备</p>
+  </div>
+</header>
+
+<div id="status" class="status">正在启动引擎 …</div>
+<pre id="log" hidden></pre>
+
+<main>
+  <section class="left">
+    <div class="card">
+      <div id="caseTabs" class="tabs"></div>
+      <p id="caseSubtitle" class="subtitle"></p>
+    </div>
+    <div class="card">
+      <h2>工况参数</h2>
+      <div id="params"></div>
+      <button id="runBtn" disabled>重新计算</button>
+      <p class="hint">拖动滑块自动重算；参数范围对应关联式有效区间附近</p>
+    </div>
+  </section>
+
+  <section class="right">
+    <div class="card">
+      <h2>求解概要</h2>
+      <div id="summary" class="chips"></div>
+    </div>
+    <div class="card">
+      <h2>网络拓扑</h2>
+      <svg id="topo" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <div class="card">
+      <h2>元件结果</h2>
+      <div class="table-wrap"><table id="resultTable"></table></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>本页为 FlowTurbine 核心引擎的在线演示：物性采用内置拟合（Air ≤0.8% / Water ≤0.1% 相对 CoolProp），
+     完整桌面版（任意拓扑画布编辑、CoolProp 全量物性与压力、工程文件保存、关联式库自定义）请从
+     <a href="https://github.com/Timmy-kaochuan/Myhouse" target="_blank">GitHub 仓库</a>本地安装。</p>
+</footer>
+</body>
+</html>

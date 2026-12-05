@@ -69,11 +69,11 @@ def integrate_element(comp, flow_rate: float, t_in: float, p_eval: float,
         else:
             s = corr.GLOBAL_LIBRARY.get(comp.correlation_name)
             e_d = comp.eD
-            nu, extr = corr.rib_channel_nusselt(
+            nu = corr.rib_channel_nusselt(
                 s, e_d, comp.pe, comp.aspect, comp.angle, re, f.prandtl,
-                comp.n_ribbed_walls)
+                comp.n_ribbed_walls)[0]
             r = corr.evaluate_rib(s, e_d, comp.pe, comp.aspect, comp.angle, re)
-            extrapolated = extrapolated or extr or r.extrapolated
+            extrapolated = extrapolated or r.extrapolated
 
         h = nu * f.conductivity / dh
         h_sum += h
