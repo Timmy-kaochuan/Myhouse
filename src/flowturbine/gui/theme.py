@@ -185,6 +185,41 @@ QStatusBar {
     color: #4B5563;
 }
 
+/* ------------------------------------------------ 工具栏/停靠窗 */
+QToolBar {
+    background: #FFFFFF;
+    border-bottom: 1px solid #E5E7EB;
+    padding: 3px 8px;
+    spacing: 3px;
+}
+QToolBar::separator {
+    width: 1px;
+    background: #E5E7EB;
+    margin: 4px 6px;
+}
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 4px 10px;
+    color: #1F2937;
+}
+QToolButton:hover { background: #EFF6FF; color: #1D4ED8; }
+QToolButton:pressed, QToolButton:checked {
+    background: #DBEAFE;
+    color: #1E3A8A;
+}
+
+QDockWidget {
+    font-weight: 600;
+    color: #1F2937;
+}
+QDockWidget::title {
+    background: #EEF0F3;
+    padding: 5px 10px;
+    border-bottom: 1px solid #E5E7EB;
+}
+
 /* ------------------------------------------------ 画布 */
 QGraphicsView { background: #F7F9FB; border: none; }
 

@@ -119,8 +119,10 @@ class PropertyPanel(QWidget):
     def _clear(self) -> None:
         while self._layout.count():
             item = self._layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)   # 立即脱离面板，避免重建瞬间新旧页叠显
+                w.deleteLater()
 
     def _add_stretch(self) -> None:
         self._layout.addStretch(1)

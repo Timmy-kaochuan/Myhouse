@@ -558,6 +558,12 @@ class TopologyCanvas(QGraphicsView):
             props.pop("y", None)
         self._doc.mark_dirty()
 
+    def fit_all(self) -> None:
+        """视野适配全部内容（求解/打开工程后调用，Flowmaster 惯例）。"""
+        if self._scene.items():
+            self.fitInView(self._scene.sceneRect(),
+                           Qt.AspectRatioMode.KeepAspectRatio)
+
     def mousePressEvent(self, event) -> None:
         if self.itemAt(event.position().toPoint()) is None:
             self._scene.clearSelection()

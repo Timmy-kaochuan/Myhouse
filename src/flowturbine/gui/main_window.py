@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QDockWidget,
     QFileDialog,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QScrollArea,
-    QSplitter,
-    QTabWidget,
+    QStyle,
+    QToolBar,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
-    QVBoxLayout,
-    QWidget,
 )
 
 from flowturbine.core.solver.steady import SteadySolver
@@ -47,12 +49,13 @@ _COMPONENT_ACTIONS = [
 
 
 class MainWindow(QMainWindow):
-    """主窗口：左侧元件树 + 属性面板，右侧结果面板。"""
+    """主窗口：Flowmaster 式停靠布局——中央拓扑画布，左侧模型树、
+    右侧属性面板、底部仿真结果，顶部工具栏。"""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("FlowTurbine")
-        self.resize(1200, 800)
+        self.resize(1280, 840)
 
         self._doc = ProjectDocument(self)
         self._doc.changed.connect(self._on_doc_changed)
@@ -71,26 +74,95 @@ class MainWindow(QMainWindow):
         self._canvas.selection_changed.connect(self._on_canvas_selection)
         self._canvas.blank_clicked.connect(self._on_canvas_blank)
         self._results = ResultPanel()
-        self._right_tabs = QTabWidget()
-        self._right_tabs.addTab(self._canvas, "拓扑图")
-        self._right_tabs.addTab(self._results, "仿真结果")
 
-        left = QSplitter(Qt.Orientation.Vertical)
-        left.addWidget(self._tree)
-        left.addWidget(self._property_scroll)
-        left.setSizes([360, 320])
-        main_split = QSplitter(Qt.Orientation.Horizontal)
-        main_split.addWidget(left)
-        main_split.addWidget(self._right_tabs)
-        main_split.setSizes([460, 700])
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.addWidget(main_split)
-        self.setCentralWidget(container)
+        # Flowmaster 式布局：中央画布 + 左模型树 + 右属性 + 底部结果
+        self.setCentralWidget(self._canvas)
+        self._build_docks()
+        self._build_toolbar()
 
         self._build_menus()
         self._on_doc_changed()
+
+    # ------------------------------------------------------------ 布局构建
+
+    def _build_docks(self) -> None:
+        """停靠窗口：左（模型树）、右（属性）、下（仿真结果）。"""
+        self._tree_dock = QDockWidget("模型浏览器", self)
+        self._tree_dock.setObjectName("dockModelTree")
+        self._tree_dock.setWidget(self._tree)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
+                           self._tree_dock)
+
+        self._prop_dock = QDockWidget("属性面板", self)
+        self._prop_dock.setObjectName("dockProperty")
+        self._prop_dock.setWidget(self._property_scroll)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self._prop_dock)
+
+        self._result_dock = QDockWidget("仿真结果", self)
+        self._result_dock.setObjectName("dockResults")
+        self._result_dock.setWidget(self._results)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,
+                           self._result_dock)
+
+        features = (QDockWidget.DockWidgetFeature.DockWidgetMovable
+                    | QDockWidget.DockWidgetFeature.DockWidgetClosable
+                    | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        for dock in (self._tree_dock, self._prop_dock, self._result_dock):
+            dock.setFeatures(features)
+        self.resizeDocks([self._tree_dock, self._prop_dock], [260, 320],
+                         Qt.Orientation.Horizontal)
+        self.resizeDocks([self._result_dock], [220],
+                         Qt.Orientation.Vertical)
+
+    def _build_toolbar(self) -> None:
+        """主工具栏：文件 | 建模 | 仿真（图标取自系统样式）。"""
+        tb = QToolBar("主工具栏", self)
+        tb.setObjectName("mainToolbar")
+        tb.setIconSize(QSize(16, 16))
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setMovable(False)
+        self.addToolBar(tb)
+        style = self.style()
+
+        def act(text, slot, icon=None):
+            action = QAction(icon, text, self) if icon else QAction(text, self)
+            action.triggered.connect(slot)
+            return action
+
+        tb.addAction(act("新建", self._action_new,
+                         style.standardIcon(
+                             QStyle.StandardPixmap.SP_FileDialogNewFolder)))
+        tb.addAction(act("打开", self._action_open,
+                         style.standardIcon(
+                             QStyle.StandardPixmap.SP_DialogOpenButton)))
+        tb.addAction(act("保存", self._action_save,
+                         style.standardIcon(
+                             QStyle.StandardPixmap.SP_DialogSaveButton)))
+        tb.addSeparator()
+        tb.addAction(act("添加节点", self._action_add_node))
+
+        comp_btn = QToolButton()
+        comp_btn.setText("添加元件")
+        comp_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        comp_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        comp_menu = QMenu(comp_btn)
+        for type_name, text, _prefix in _COMPONENT_ACTIONS:
+            item = comp_menu.addAction(text)
+            item.triggered.connect(
+                lambda _=False, name=type_name: self._action_add_component(name))
+        comp_btn.setMenu(comp_menu)
+        tb.addWidget(comp_btn)
+
+        tb.addAction(act("删除选中", self._action_delete))
+        tb.addAction(act("自动布局", self._canvas.auto_layout))
+        tb.addSeparator()
+        run_act = act("运行仿真", lambda: self._action_run(),
+                      style.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        run_font = run_act.font()
+        run_font.setBold(True)
+        run_act.setFont(run_font)
+        tb.addAction(run_act)
 
     # ------------------------------------------------------------ 菜单/工具栏
 
@@ -136,6 +208,10 @@ class MainWindow(QMainWindow):
         act_solve = m_run.addAction("运行稳态仿真(&R)")
         act_solve.setShortcut("F5")
         act_solve.triggered.connect(self._action_run)
+
+        m_view = self.menuBar().addMenu("视图(&V)")
+        for dock in (self._tree_dock, self._prop_dock, self._result_dock):
+            m_view.addAction(dock.toggleViewAction())
 
         m_help = self.menuBar().addMenu("帮助(&H)")
         act_about = m_help.addAction("关于(&A)")
@@ -262,6 +338,7 @@ class MainWindow(QMainWindow):
         self._property.show_overview()
         self._results.clear_results()
         self._canvas.set_results(None)
+        self._canvas.fit_all()
 
     def _action_save(self) -> bool:
         if self._doc.path is None:
@@ -357,7 +434,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "仿真失败", str(exc))
             return
         self._results.set_results(results, self._doc.network)
-        self._right_tabs.setCurrentWidget(self._results)
+        self._result_dock.show()
+        self._result_dock.raise_()
+        self._canvas.fit_all()
         # 温度场（尽力而为）：用于画布节点温度标注；环网/缺温度源时跳过
         node_t = None
         note = ""
