@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDoubleSpinBox
 
 from flowturbine.core.network import Network
@@ -191,6 +192,51 @@ def test_first_run_fills_aero_columns(window):
     node_table = window._results._node_table
     assert node_table.rowCount() == 2
     assert node_table.item(0, 2).text()  # 总压列非空
+
+
+def test_result_detail_follows_selection(window):
+    """右侧“当前对象”随树/画布选中同步，显示该对象结果。"""
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    _add(net, "Pipe", "P1", "A", "B")
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+    tabs = window._results._tabs
+    # 选中节点 -> 详情页且标题为节点 A
+    window._tree.setCurrentItem(window._find_tree_item(("node", "A")))
+    assert tabs.currentIndex() == 0
+    assert "节点 A" in window._results._detail_table.item(0, 0).text()
+    assert window._results._detail_table.rowCount() == 5
+    # 选中元件 -> 12 项指标 + 标题
+    window._tree.setCurrentItem(
+        window._find_tree_item(("component", "P1")))
+    assert "元件 P1" in window._results._detail_table.item(0, 0).text()
+    assert window._results._detail_table.rowCount() == 13
+
+
+def test_result_table_row_click_jumps_and_keeps_tab(window):
+    """总表行点击联动选中，同时保留总表页便于连续浏览。"""
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    _add(net, "Pipe", "P1", "A", "B")
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+    tabs = window._results._tabs
+    tabs.setCurrentIndex(2)  # 全部元件
+    window._results._comp_table.cellClicked.emit(0, 0)
+    assert tabs.currentIndex() == 2  # 不跳回详情页
+    assert window._property._comp.component_id == "P1"
+    assert window._results._detail_kind == "component"
+    assert window._results._detail_id == "P1"
+
+
+def test_results_docked_right_below_property(window):
+    """结果面板位于右侧、与属性上下排列，不再占底部区域。"""
+    area = window.dockWidgetArea(window._result_dock)
+    assert area == Qt.DockWidgetArea.RightDockWidgetArea
+    assert window._result_dock.widget() is window._results
 
 
 def test_export_csv_no_results_message(window, monkeypatch):

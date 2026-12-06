@@ -84,8 +84,9 @@ class MainWindow(QMainWindow):
         self._canvas.selection_changed.connect(self._on_canvas_selection)
         self._canvas.blank_clicked.connect(self._on_canvas_blank)
         self._results = ResultPanel()
+        self._results.object_selected.connect(self._on_result_row_selected)
 
-        # Flowmaster 式布局：中央画布 + 左模型树 + 右属性 + 底部结果
+        # Flowmaster 式布局：中央画布 + 左模型树 + 右侧属性/结果上下分栏
         self.setCentralWidget(self._canvas)
         self._build_docks()
         self._build_toolbar()
@@ -96,7 +97,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 布局构建
 
     def _build_docks(self) -> None:
-        """停靠窗口：左（模型树）、右（属性）、下（仿真结果）。"""
+        """停靠窗口：左（模型树）、右（属性上 + 结果下，可拖动分隔）。
+
+        取消独立的底部结果栏：结果改为右侧上下文面板，选中谁就显示
+        谁的气动参数；“全部节点/全部元件”页保留全网总表与 CSV 导出。
+        """
         self._tree_dock = QDockWidget("模型浏览器", self)
         self._tree_dock.setObjectName("dockModelTree")
         self._tree_dock.setWidget(self._tree)
@@ -109,20 +114,23 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
                            self._prop_dock)
 
-        self._result_dock = QDockWidget("仿真结果", self)
+        self._result_dock = QDockWidget("仿真结果（当前对象 / 全网总表）", self)
         self._result_dock.setObjectName("dockResults")
         self._result_dock.setWidget(self._results)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
                            self._result_dock)
+        # 与属性面板同一右侧区域上下排列；分隔条可拖动调整高度
+        self.splitDockWidget(self._prop_dock, self._result_dock,
+                             Qt.Orientation.Vertical)
 
         features = (QDockWidget.DockWidgetFeature.DockWidgetMovable
                     | QDockWidget.DockWidgetFeature.DockWidgetClosable
                     | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         for dock in (self._tree_dock, self._prop_dock, self._result_dock):
             dock.setFeatures(features)
-        self.resizeDocks([self._tree_dock, self._prop_dock], [260, 320],
+        self.resizeDocks([self._tree_dock, self._prop_dock], [260, 380],
                          Qt.Orientation.Horizontal)
-        self.resizeDocks([self._result_dock], [220],
+        self.resizeDocks([self._prop_dock, self._result_dock], [420, 300],
                          Qt.Orientation.Vertical)
 
     def _build_toolbar(self) -> None:
@@ -261,7 +269,11 @@ class MainWindow(QMainWindow):
 
     def _on_doc_changed(self) -> None:
         """文档变更：模型失效，清除旧结果标记，重建元件树。"""
+        had_results = self._last_results is not None
         self._last_results = None
+        if had_results:
+            # 旧结果与新模型不再对应：表格、详情、点击命中一并清空
+            self._results.clear_results()
         self._rebuild_tree()
         title = "FlowTurbine"
         if self._doc.path:
@@ -368,7 +380,12 @@ class MainWindow(QMainWindow):
             self._property.show_node(obj_id)
         else:
             self._property.show_component(obj_id)
+        self._results.show_object(kind, obj_id)
         self._canvas.sync_selection(kind, obj_id)
+
+    def _on_result_row_selected(self, kind: str, obj_id: str) -> None:
+        """总表点击行 -> 跳转并选中对应对象（保留总表当前页）。"""
+        self._jump_to(kind, obj_id, focus=False)
 
     def _on_canvas_selection(self, kind: str, obj_id: str) -> None:
         """画布选中 -> 树选中（进而联动属性面板）。"""
@@ -380,6 +397,7 @@ class MainWindow(QMainWindow):
         """点击画布空白：取消选中，属性面板回到概览。"""
         self._tree.clearSelection()
         self._property.show_overview()
+        self._results.show_object(None, None)
 
     # ------------------------------------------------------------ 文件操作
 
@@ -593,17 +611,35 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
         dlg.exec()
 
-    def _jump_to(self, target: str | None) -> None:
-        """校验结果跳转：选中树/画布/属性面板中的目标对象。"""
-        if target is None:
-            return
-        kind = "node" if target in self._doc.network.nodes else "component"
-        if kind == "node":
-            self._property.show_node(target)
+    def _jump_to(self, target, obj_id: str | None = None,
+                 focus: bool = True) -> None:
+        """跳转到目标对象：树/画布/属性/结果详情同步选中。
+
+        支持两种调用：_jump_to("N-001")（自动判别类型，校验对话框用）
+        或 _jump_to("component", "P-001", focus=False)（结果总表行
+        点击用，focus=False 时不把总表页切走）。
+        """
+        if obj_id is None:
+            if target is None:
+                return
+            obj_id = target
+            kind = ("node" if obj_id in self._doc.network.nodes
+                    else "component")
         else:
-            self._property.show_component(target)
-        self._canvas.sync_selection(kind, target)
-        self._on_canvas_selection(kind, target)
+            kind = target
+        item = self._find_tree_item((kind, obj_id))
+        if item is not None:
+            # 阻断树信号：下方已显式刷新属性/详情，避免递归联动把
+            # 用户正在浏览的“全部节点/元件”页强行切到“当前对象”
+            self._tree.blockSignals(True)
+            self._tree.setCurrentItem(item)
+            self._tree.blockSignals(False)
+        if kind == "node":
+            self._property.show_node(obj_id)
+        else:
+            self._property.show_component(obj_id)
+        self._results.show_object(kind, obj_id, focus=focus)
+        self._canvas.sync_selection(kind, obj_id)
 
     def _action_export_csv(self) -> None:
         """导出仿真结果 CSV；未求解时弹窗提示（此前仅状态栏小字易被忽略）。"""
