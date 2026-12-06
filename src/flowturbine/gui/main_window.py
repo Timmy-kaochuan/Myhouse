@@ -32,11 +32,12 @@ from flowturbine.core.topology_lint import lint_network
 from flowturbine.gui.document import ProjectDocument
 from flowturbine.gui.widgets.property_panel import (
     PropertyPanel,
+    _param_specs,
     default_component_params,
 )
 from flowturbine.gui.widgets.result_panel import ResultPanel
 from flowturbine.gui.widgets.topology_canvas import TopologyCanvas
-from flowturbine.io.project_io import COMPONENT_TYPES
+from flowturbine.io.project_io import _PARAM_ALIASES, COMPONENT_TYPES
 
 _FILE_FILTER = "FlowTurbine 工程 (*.json)"
 
@@ -65,6 +66,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 840)
 
         self._last_results = None  # 最近一次求解结果（供模型树状态标记）
+        self._comp_clipboard = None  # 元件复制剪贴板（参数+旋转属性）
         self._doc = ProjectDocument(self)
         self._doc.changed.connect(self._on_doc_changed)
 
@@ -163,6 +165,8 @@ class MainWindow(QMainWindow):
         tb.addWidget(comp_btn)
 
         tb.addAction(act("删除选中", self._action_delete))
+        tb.addAction(act("复制元件", self._action_copy))
+        tb.addAction(act("粘贴元件", self._action_paste))
         tb.addAction(act("自动布局", self._canvas.auto_layout))
         snap_act = QAction("栅格吸附", self)
         snap_act.setCheckable(True)
@@ -217,6 +221,12 @@ class MainWindow(QMainWindow):
         m_del = m_model.addAction("删除选中对象(&L)")
         m_del.setShortcut("Del")
         m_del.triggered.connect(self._action_delete)
+        m_copy = m_model.addAction("复制元件(&C)")
+        m_copy.setShortcut("Ctrl+C")
+        m_copy.triggered.connect(self._action_copy)
+        m_paste = m_model.addAction("粘贴元件(&P)")
+        m_paste.setShortcut("Ctrl+V")
+        m_paste.triggered.connect(self._action_paste)
         m_layout = m_model.addAction("自动布局(&A)")
         m_layout.setShortcut("Ctrl+L")
         m_layout.triggered.connect(self._canvas.auto_layout)
@@ -439,6 +449,11 @@ class MainWindow(QMainWindow):
         data = item.data(0, Qt.ItemDataRole.UserRole) if item else None
         return data[1] if data and data[0] == "node" else None
 
+    def _selected_component_id(self) -> str | None:
+        item = self._tree.currentItem()
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        return data[1] if data and data[0] == "component" else None
+
     def _unique_node_id(self, prefix: str = "N") -> str:
         i = 1
         while f"{prefix}-{i:03d}" in self._doc.network.nodes:
@@ -469,6 +484,58 @@ class MainWindow(QMainWindow):
         self._doc.network.add_component(comp)
         self._doc.mark_dirty()
         self._property.show_component(cid)
+
+    def _action_copy(self) -> None:
+        """复制选中元件：构造参数 + 旋转属性存入应用内剪贴板。"""
+        cid = self._selected_component_id()
+        if cid is None:
+            self.statusBar().showMessage("请先在树或画布中选中一个元件再复制。")
+            return
+        comp = self._doc.network.components[cid]
+        cls = type(comp)
+        aliases = _PARAM_ALIASES.get(cls.__name__, {})
+        params = {}
+        for name, _default, _annotation in _param_specs(cls):
+            attr = aliases.get(name, name)
+            if hasattr(comp, attr):
+                params[name] = getattr(comp, attr)
+        rotation = {k: getattr(comp, k) for k in
+                    ("r_in", "r_out", "coriolis_k")
+                    if getattr(comp, k, None) is not None}
+        self._comp_clipboard = {"type_name": cls.__name__,
+                                "params": params, "rotation": rotation,
+                                "upstream": comp.upstream}
+        self.statusBar().showMessage(
+            f"已复制 {cls.__name__} {cid}：选中目标节点后粘贴（Ctrl+V）"
+            "可连续应用相同参数。")
+
+    def _action_paste(self) -> None:
+        """粘贴元件：以当前选中节点为上游（未选中则用原元件上游），
+        下游自动新建节点；连续粘贴即批量应用相同参数。"""
+        if self._comp_clipboard is None:
+            self.statusBar().showMessage("剪贴板为空：请先复制一个元件（Ctrl+C）。")
+            return
+        clip = self._comp_clipboard
+        cls = COMPONENT_TYPES[clip["type_name"]]
+        prefix = next((p for t, _x, p in _COMPONENT_ACTIONS
+                       if t == clip["type_name"]), "X")
+        cid = self._unique_component_id(prefix)
+        upstream = (self._selected_node_id() or clip["upstream"]
+                    or next(iter(self._doc.network.nodes), None))
+        if upstream not in self._doc.network.nodes:
+            upstream = self._unique_node_id()
+        dn = self._unique_node_id()
+        try:
+            comp = cls(cid, upstream, dn, **clip["params"])
+        except (TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "粘贴失败", str(exc))
+            return
+        for key, value in clip["rotation"].items():
+            setattr(comp, key, value)
+        self._doc.network.add_component(comp)
+        self._doc.mark_dirty()
+        self._property.show_component(cid)
+        self._on_canvas_selection("component", cid)
 
     def _action_delete(self) -> None:
         item = self._tree.currentItem()

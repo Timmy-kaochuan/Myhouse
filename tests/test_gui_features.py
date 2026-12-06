@@ -224,6 +224,50 @@ def test_spinbox_wheel_disabled(window):
     assert ev.ignored  # wheelEvent 直接 ignore，不消费、不改值
 
 
+def test_copy_paste_component(window):
+    """复制元件参数（含旋转属性），粘贴以选中节点为上游连续应用。"""
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    window._doc.mark_dirty()
+    window._action_add_component("Orifice")
+    comp = net.components["F-001"]
+    comp.downstream = "B"
+    comp.Cd = 0.7
+    comp.diameter = 0.003
+    comp.r_in = 0.2
+    comp.r_out = 0.35
+    comp.coriolis_k = 0.5
+    window._doc.mark_dirty()
+    # 选中元件 -> 复制
+    window._tree.setCurrentItem(
+        window._find_tree_item(("component", "F-001")))
+    window._action_copy()
+    assert window._comp_clipboard["params"]["Cd"] == 0.7
+    assert window._comp_clipboard["rotation"]["r_out"] == 0.35
+    # 未选中节点时沿用原上游
+    window._tree.clearSelection()
+    window._action_paste()
+    p2 = net.components["F-002"]
+    assert p2.upstream == "A" and p2.Cd == 0.7
+    assert p2.r_in == 0.2 and p2.coriolis_k == 0.5
+    assert p2.downstream != "B"  # 新下游节点
+    # 选中节点 B -> 连续粘贴：相同孔径参数批量应用
+    window._tree.setCurrentItem(window._find_tree_item(("node", "B")))
+    window._action_paste()
+    p3 = net.components["F-003"]
+    assert p3.upstream == "B"
+    assert p3.diameter == comp.diameter and p3.Cd == 0.7
+
+
+def test_paste_empty_clipboard(window):
+    """空剪贴板粘贴：状态栏提示，不崩溃、不建元件。"""
+    window._comp_clipboard = None
+    n_before = len(window._doc.network.components)
+    window._action_paste()
+    assert len(window._doc.network.components) == n_before
+
+
 def test_lock_persist_roundtrip(window, tmp_path):
     from flowturbine.io.project_io import load_project, save_project
 
