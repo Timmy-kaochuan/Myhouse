@@ -89,6 +89,61 @@ def test_optional_param_keeps_auto(window):
     assert net.components["E-001"].fd == pytest.approx(auto_fd)
 
 
+def test_optional_float_roundtrip_keeps_value(window):
+    """bug 复现：壁温输入 -> 应用 -> 输入框不得变空；再次应用不丢值。
+
+    所有 float|None 字段（wall_temperature/heat_perimeter/angle）
+    共用可选文本框，回填必须覆盖该分支。
+    """
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=1.0, diameter=0.02))
+    prop = window._property
+    prop.show_component("P1")
+    widget, _getter = prop._param_editors["wall_temperature"]
+    assert widget.text().strip() == ""  # 初始 None=绝热
+    widget.setText("950")
+    prop._apply_component()
+    assert net.components["P1"].wall_temperature == pytest.approx(950.0)
+    # 重建表单后必须回填，而不是“数值消失”
+    widget2, _ = prop._param_editors["wall_temperature"]
+    assert widget2.text().strip() == "950"
+    # 不修改直接再应用：不得把已设置的壁温覆盖成 None
+    prop._apply_component()
+    assert net.components["P1"].wall_temperature == pytest.approx(950.0)
+
+
+def test_auto_optional_fd_stays_auto(window, tmp_path):
+    """fd 自动估算值不回填为硬编码；显式值回填，且两种状态可持久化。"""
+    from flowturbine.core.components import Elbow
+    from flowturbine.io.project_io import load_project, save_project
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Elbow("E1", "A", "B", diameter=0.05))
+    net.add_component(Elbow("E2", "A", "B", diameter=0.05))
+    prop = window._property
+    prop.show_component("E1")
+    fd_edit = prop._param_editors["fd"][0]
+    assert fd_edit.text() == ""
+    assert "自动" in fd_edit.placeholderText()
+    fd_edit.setText("0.017")
+    prop._apply_component()
+    assert net.components["E1"].fd == pytest.approx(0.017)
+    fd_edit2 = prop._param_editors["fd"][0]
+    assert fd_edit2.text() == "0.017"
+    prop._apply_component()
+    assert net.components["E1"].fd == pytest.approx(0.017)
+    # E2 保持自动；保存/加载后显式标记不丢失
+    path = str(tmp_path / "fd.json")
+    save_project(net, window._doc.fluid, path)
+    net2, _ = load_project(path)
+    assert net2.components["E1"]._fd_explicit is True
+    assert net2.components["E2"]._fd_explicit is False
+
+
 def test_property_panel_string_param(window):
     """字符串参数（如 RibbedChannel.correlation）用文本框，选中不崩溃。"""
     from flowturbine.core.components import RibbedChannel

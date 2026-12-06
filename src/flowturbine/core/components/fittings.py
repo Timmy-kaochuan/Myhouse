@@ -67,6 +67,7 @@ class Elbow(Fitting):
                  miter: bool = False, fd: float | None = None,
                  roughness: float = _DEFAULT_ROUGHNESS,
                  Re: float = _DEFAULT_RE) -> None:
+        self._fd_explicit = fd is not None  # GUI：区分用户给定 vs 自动估算
         if fd is None:
             fd = friction_factor(Re, eD=roughness / diameter)
         if miter:
@@ -112,6 +113,7 @@ class Reducer(Fitting):
                  angle: float | None = None, fd: float | None = None,
                  roughness: float = _DEFAULT_ROUGHNESS,
                  Re: float = _DEFAULT_RE) -> None:
+        self._fd_explicit = fd is not None
         if fd is None:
             fd = friction_factor(Re, eD=roughness / d_downstream)
         if angle is None:

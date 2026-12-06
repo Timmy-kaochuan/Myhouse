@@ -57,6 +57,12 @@ _PARAM_ALIASES: dict[str, dict[str, str]] = {
     "RibbedChannel": {"correlation": "correlation_name"},
 }
 
+# 构造参数 -> “用户显式给定?”内部标记（与属性面板共用同一份约定）
+_AUTO_OPTIONAL: dict[str, str] = {
+    "fd": "_fd_explicit",
+    "heat_perimeter": "_heat_perimeter_explicit",
+}
+
 
 def _component_params(cls: type) -> tuple[str, ...]:
     """组件构造函数中除 (component_id, upstream, downstream) 外的参数名。"""
@@ -92,6 +98,11 @@ def save_project(network: Network, fluid: Fluid, path: str) -> None:
             "upstream": comp.upstream,
             "downstream": comp.downstream,
             "params": params,
+            # 可选自动参数（fd/heat_perimeter）是否为用户显式给定；
+            # 缺省 True 兼容旧工程（旧文件存的就是实际采用值）
+            "explicit": {name: bool(getattr(comp, flag, True))
+                          for name, flag in _AUTO_OPTIONAL.items()
+                          if name in params},
             "rotation": {k: getattr(comp, k) for k in
                          ("r_in", "r_out", "coriolis_k")
                          if getattr(comp, k, None) is not None},
@@ -130,7 +141,13 @@ def load_project(path: str) -> tuple[Network, Fluid]:
                             f"{sorted(unknown)}")
         net.add_component(cls(item["component_id"], item["upstream"],
                               item["downstream"], **params))
+        comp = net.components[item["component_id"]]
+        explicit = item.get("explicit", {})
+        for name, flag in _AUTO_OPTIONAL.items():
+            if hasattr(comp, flag):
+                # 旧工程无 explicit 段：按显式值处理，保持既有结果不变
+                setattr(comp, flag, bool(explicit.get(name, True)))
         for key, value in item.get("rotation", {}).items():
-            setattr(net.components[item["component_id"]], key, value)
+            setattr(comp, key, value)
     net.rpm = float(data.get("rpm", 0.0))
     return net, fluid

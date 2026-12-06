@@ -37,7 +37,11 @@ from flowturbine.gui.widgets.property_panel import (
 )
 from flowturbine.gui.widgets.result_panel import ResultPanel
 from flowturbine.gui.widgets.topology_canvas import TopologyCanvas
-from flowturbine.io.project_io import _PARAM_ALIASES, COMPONENT_TYPES
+from flowturbine.io.project_io import (
+    _AUTO_OPTIONAL,
+    _PARAM_ALIASES,
+    COMPONENT_TYPES,
+)
 
 _FILE_FILTER = "FlowTurbine 工程 (*.json)"
 
@@ -520,8 +524,16 @@ class MainWindow(QMainWindow):
         rotation = {k: getattr(comp, k) for k in
                     ("r_in", "r_out", "coriolis_k")
                     if getattr(comp, k, None) is not None}
+        explicit = {}
+        for name, flag in _AUTO_OPTIONAL.items():
+            if name in params and hasattr(comp, flag):
+                explicit[name] = bool(getattr(comp, flag))
+                if not explicit[name]:
+                    # 自动值不复制成硬编码：粘贴后按新元件几何重算
+                    params[name] = None
         self._comp_clipboard = {"type_name": cls.__name__,
                                 "params": params, "rotation": rotation,
+                                "explicit": explicit,
                                 "upstream": comp.upstream}
         self.statusBar().showMessage(
             f"已复制 {cls.__name__} {cid}：选中目标节点后粘贴（Ctrl+V）"
@@ -550,6 +562,10 @@ class MainWindow(QMainWindow):
             return
         for key, value in clip["rotation"].items():
             setattr(comp, key, value)
+        for name, is_explicit in clip.get("explicit", {}).items():
+            flag = _AUTO_OPTIONAL.get(name)
+            if flag and hasattr(comp, flag):
+                setattr(comp, flag, is_explicit)
         self._doc.network.add_component(comp)
         self._doc.mark_dirty()
         self._property.show_component(cid)

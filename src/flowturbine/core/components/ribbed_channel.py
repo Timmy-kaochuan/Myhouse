@@ -47,6 +47,7 @@ class RibbedChannel(Component):
         self.wall_temperature = wall_temperature  # K；None=绝热
         self.roughness = roughness              # m，仅 smooth_db 使用
         # 换热周长：默认按矩形截面湿周还原；圆管用 π·Dh 显式传入
+        self._heat_perimeter_explicit = heat_perimeter is not None
         self.heat_perimeter = (heat_perimeter if heat_perimeter is not None
                                else self._default_heat_perimeter())
 

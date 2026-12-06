@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from flowturbine.core.fluid import Fluid
-from flowturbine.io.project_io import _PARAM_ALIASES
+from flowturbine.io.project_io import _AUTO_OPTIONAL, _PARAM_ALIASES
 
 _SKIP = {"self", "component_id", "upstream", "downstream"}
 
@@ -52,6 +52,15 @@ _COMMON_FLUIDS = [
     "Air", "Nitrogen", "CarbonDioxide", "Helium", "Argon",
     "Water", "R134a",
 ]
+
+# “留空=自动计算”的可选参数标记定义在 project_io._AUTO_OPTIONAL，
+# 保存/加载与属性面板共用同一份约定。
+_OPTIONAL_HINTS = {
+    "wall_temperature": "留空 = 绝热",
+    "heat_perimeter": "留空 = 按截面自动计算",
+    "fd": "留空 = 自动估算",
+    "angle": "留空 = 骤缩（无锥角）",
+}
 
 
 def _param_specs(cls: type) -> list[tuple[str, object, object]]:
@@ -277,6 +286,8 @@ class PropertyPanel(QWidget):
         aliases = _PARAM_ALIASES.get(self._cls.__name__, {})
         for name, default, annotation in _param_specs(self._cls):
             widget, getter = _make_editor(default, annotation)
+            if isinstance(widget, QLineEdit) and name in _OPTIONAL_HINTS:
+                widget.setPlaceholderText(_OPTIONAL_HINTS[name])
             current = getattr(comp, aliases.get(name, name), None)
             if isinstance(widget, QCheckBox):
                 widget.setChecked(bool(current))
@@ -285,7 +296,18 @@ class PropertyPanel(QWidget):
                     widget.setValue(float(current))
             elif annotation is str and current is not None:
                 widget.setText(str(current))
-            # 可选参数（如 fd/变径角）一律留空表示“自动”，不回填计算值
+            elif isinstance(widget, QLineEdit) and current is not None:
+                # float|None 可选参数：用户显式设置过的值必须回填，
+                # 否则“应用修改”后看似被清空，再应用还会丢失。
+                # fd/heat_perimeter 这类自动估算值例外：继续留空，
+                # 仅在占位文字中显示当前自动值，保证几何变化后可重算。
+                explicit_attr = _AUTO_OPTIONAL.get(name)
+                if explicit_attr is not None and not getattr(
+                        comp, explicit_attr, False):
+                    widget.setPlaceholderText(
+                        f"留空 = 自动（当前 {float(current):.6g}）")
+                else:
+                    widget.setText(f"{float(current):.6g}")
             unit = _UNITS.get(name)
             label = f"{name} [{unit}]" if unit else name
             form.addRow(label, widget)
