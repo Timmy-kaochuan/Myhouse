@@ -303,6 +303,8 @@ def test_copy_params_to_same_type(window, monkeypatch):
     window._property.show_component("RC1")
     wall = window._property._param_editors["wall_temperature"][0]
     wall.setText("950")  # 未点“应用修改”
+    for radio in window._property._param_radios.values():  # 默认全不选
+        radio.setChecked(True)
     monkeypatch.setattr(
         "flowturbine.gui.widgets.property_panel.QMessageBox.question",
         staticmethod(
@@ -340,6 +342,8 @@ def test_copy_params_cancel_keeps_targets(window, monkeypatch):
     net.add_component(RibbedChannel("RC1", "A", "B", eD=0.0625, **kw))
     net.add_component(RibbedChannel("RC2", "A", "B", **kw))
     window._property.show_component("RC1")
+    for radio in window._property._param_radios.values():
+        radio.setChecked(True)  # 默认全不选，此处全部勾选以命中确认框
     monkeypatch.setattr(
         "flowturbine.gui.widgets.property_panel.QMessageBox.question",
         staticmethod(
@@ -367,7 +371,7 @@ def test_copy_selected_params_only(window, monkeypatch):
     window._property.show_component("RC1")
     prop = window._property
     radios = prop._param_radios
-    assert all(r.isChecked() for r in radios.values())  # 默认全部勾选
+    assert not any(r.isChecked() for r in radios.values())  # 默认全不选
     # 只复制 wall_temperature 与 r_out
     for name, radio in radios.items():
         radio.setChecked(name in ("wall_temperature", "r_out"))

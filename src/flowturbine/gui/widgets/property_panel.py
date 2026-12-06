@@ -424,13 +424,13 @@ class PropertyPanel(QWidget):
     def _make_param_cell(self, name: str, label: str) -> QWidget:
         """参数标签 + 复制选择圆点：勾选哪些参数，复制时就复制哪些。
 
-        勾选状态按（元件类型, 参数名）记忆：面板重建（应用修改）后
-        自动恢复，避免重新选择。
+        默认全不选——由用户点选需要复制的参数；勾选状态按
+        （元件类型, 参数名）记忆，面板重建（应用修改）后自动恢复。
         """
         radio = QRadioButton()
         radio.setAutoExclusive(False)  # 圆点样式但允许多选
         key = (self._cls.__name__, name)
-        radio.setChecked(self._radio_memory.get(key, True))
+        radio.setChecked(self._radio_memory.get(key, False))
         radio.toggled.connect(
             lambda on, k=key: self._radio_memory.__setitem__(k, on))
         radio.setToolTip("勾选：复制到同类元件时包含该参数")
