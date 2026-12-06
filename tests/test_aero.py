@@ -91,6 +91,68 @@ class TestComputeAero:
             rel=1e-9)
 
 
+class TestAdiabaticReference:
+    def test_t0_conserved_with_uniform_thermal_field(self, air: Fluid) -> None:
+        """回归：热求解给出均匀绝热温度场时总温必须守恒。
+
+        此前把工质温度当端口静温再加动温，绝热网络凭空产生 ~1.3 K
+        的总温梯度（入口端口 52 m/s 场景）。
+        """
+        net, fluid = _series_net({"pressure": 5.0e5})
+        res = SteadySolver(net, fluid).solve()
+        field = {n: fluid.temperature for n in net.nodes}
+        aero = compute_aero(net, res, fluid, node_temperatures=field)
+        t0_all = [c["T0_in"] for c in aero["components"].values()]
+        t0_all += [c["T0_out"] for c in aero["components"].values()]
+        t0_all += [nd["T0"] for nd in aero["nodes"].values()]
+        assert all(t == pytest.approx(fluid.temperature, rel=1e-9)
+                   for t in t0_all)
+        # 高速端口静温 = T0 − 动温（滞止解释），腔室静温保持温度场值
+        c1 = aero["components"]["P1"]
+        assert c1["T_in"] == pytest.approx(
+            fluid.temperature - c1["v"] ** 2 / (2 * fluid.cp), rel=1e-9)
+        assert aero["nodes"]["mid"]["T_s"] == pytest.approx(fluid.temperature)
+        # 总压降 = 静压降 × 等熵因子（两端同径同速，动压头相消）
+        ma1 = mach_number(c1["v"], c1["T_in"], fluid.gamma, fluid.gas_constant)
+        factor = (1 + (fluid.gamma - 1) / 2 * ma1 ** 2) \
+            ** (fluid.gamma / (fluid.gamma - 1))
+        assert c1["dp0"] == pytest.approx(
+            res["components"]["P1"]["pressure_drop"] * factor, rel=1e-9)
+
+    def test_single_total_temperature_bc_is_reference(self, air: Fluid) -> None:
+        """单一总温边界：绝热参考总温取边界值。"""
+        net, fluid = _series_net({"pressure": 5.0e5,
+                                  "total_temperature": 800.0})
+        res = SteadySolver(net, fluid).solve()
+        aero = compute_aero(net, res, fluid,
+                            node_temperatures={n: 293.15 for n in net.nodes})
+        for cid, c in aero["components"].items():
+            assert c["T0_in"] == pytest.approx(800.0, rel=1e-9)
+            assert c["T0_out"] == pytest.approx(800.0, rel=1e-9)
+
+    def test_heated_channel_keeps_local_total_temperature(self) -> None:
+        """有壁温（非绝热）：端点总温仍由当地静温+动温构成。"""
+        from flowturbine.core.components import RibbedChannel
+
+        net = Network()
+        net.add_node("a", pressure=3.0e5)
+        net.add_node("b", pressure=2.9e5)
+        net.add_component(RibbedChannel("RC", "a", "b", length=0.2,
+                                        hydraulic_diameter=0.02,
+                                        flow_area=1.0e-3,
+                                        wall_temperature=800.0))
+        fluid = Fluid("Air", 293.15)
+        res = SteadySolver(net, fluid).solve()
+        assert res["converged"]
+        field = {"a": 293.15, "b": 400.0}  # 换热后温升场景
+        aero = compute_aero(net, res, fluid, node_temperatures=field)
+        c = aero["components"]["RC"]
+        assert c["T0_in"] == pytest.approx(
+            293.15 + c["v"] ** 2 / (2 * fluid.cp), rel=1e-9)
+        assert c["T0_out"] == pytest.approx(
+            400.0 + c["v"] ** 2 / (2 * fluid.cp), rel=1e-9)
+
+
 class TestTotalPressureBoundary:
     def test_total_bc_matches_equivalent_static_bc(self) -> None:
         """总压边界解与等效静压边界解流量一致（外层松弛收敛）。"""

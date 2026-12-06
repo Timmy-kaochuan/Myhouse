@@ -3,9 +3,14 @@
 约定（一维不可压管网，冷却空气系统 Ma 通常 < 0.3）：
 - 静压/静温是求解量：节点静压来自水力求解，节点静温来自换热求解
   （无热边界时按绝热处理，全场等于工质温度）；
-- 速度归属元件端点：元件内流速 v = Q/A，端点总温 T0 = T + v²/(2cp)，
-  端点总压按等熵公式 P0 = p·(1+(γ−1)/2·Ma²)^(γ/(γ−1))（Ma→0 时退化为
-  p + ρv²/2）；
+- 绝热参考总温（气体）：网络无任何壁温（或温度场缺失）时，工质
+  温度/单一总温边界即滞止温度 T0_ref——端口静温 = T0_ref − v²/2cp，
+  总温全场守恒恒为 T0_ref；腔室静温保持温度场值。若把工质温度当
+  端口静温再叠加动温，会在绝热网络中凭空产生总温梯度（高速端口
+  如入口 52 m/s 会虚增 ~1.3 K）；
+- 速度归属元件端点：元件内流速 v = Q/A，非绝热时端点总温
+  T0 = T + v²/(2cp)，端点总压按等熵公式 P0 = p·(1+(γ−1)/2·Ma²)^(γ/(γ−1))
+  （Ma→0 时退化为 p + ρv²/2）；
 - 节点总压/总温按"腔室约定"取相邻元件端点中的最大流速做滞止
   （供气腔流速趋零时节点总压≈静压）；
 - 元件总压降 Δp0 = P0_in − P0_out：含摩擦/局部损失与动压变化，
@@ -69,8 +74,30 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
     t_default = fluid.temperature
     gas = is_gas(fluid)
 
-    def _temps(nid: str, v: float) -> tuple[float, float]:
-        """(静温, 总温)：绝热回退时 T0=参考总温，气体静温 T=T0−v²/2cp。"""
+    # 绝热参考总温（仅气体）：无任何壁温，或温度场缺失（换热求解
+    # 失败回退）时启用。单一总温边界优先，否则用工质温度。
+    adiabatic_ref: float | None = None
+    if gas:
+        has_heat = any(getattr(c, "wall_temperature", None) is not None
+                       for c in network.components.values())
+        if not has_heat or node_temperatures is None:
+            t0s = [float(props["total_temperature"])
+                   for props in network.nodes.values()
+                   if props.get("total_temperature") is not None]
+            adiabatic_ref = t0s[0] if len(t0s) == 1 else t_default
+
+    def _temps(nid: str, v: float, chamber: bool = False) -> tuple[float, float]:
+        """(静温, 总温)。
+
+        chamber=False 为元件端点（端口，流速 v）：绝热气体静温
+        T = T0_ref − v²/2cp、总温恒 T0_ref；chamber=True 为节点
+        （腔室）：静温取温度场值，绝热时总温不叠加端口动温。
+        """
+        if adiabatic_ref is not None:
+            if chamber:
+                t_s = (node_temperatures or {}).get(nid, adiabatic_ref)
+                return t_s, adiabatic_ref
+            return adiabatic_ref - v * v / (2.0 * cp), adiabatic_ref
         if node_temperatures is None:
             t0 = t_default
             return (t0 - v * v / (2.0 * cp) if gas else t0), t0
@@ -111,7 +138,7 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
     for nid, props in network.nodes.items():
         p_s = results.get("node_pressures", {}).get(nid)
         v_ref = node_velocity.get(nid, 0.0)
-        t_s, t0 = _temps(nid, v_ref)
+        t_s, t0 = _temps(nid, v_ref, chamber=True)
         info = {"p_s": p_s, "T_s": t_s, "v_ref": v_ref,
                 "T0": t0,
                 "P0": None,
