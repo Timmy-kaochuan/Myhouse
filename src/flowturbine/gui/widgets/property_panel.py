@@ -147,6 +147,8 @@ class PropertyPanel(QWidget):
     # ------------------------------------------------------------ 视图构建
 
     def _clear(self) -> None:
+        self._mode = None
+        self._pending = False
         while self._layout.count():
             item = self._layout.takeAt(0)
             w = item.widget()
@@ -156,6 +158,51 @@ class PropertyPanel(QWidget):
 
     def _add_stretch(self) -> None:
         self._layout.addStretch(1)
+
+    # ------------------------------------------------------------ 未应用编辑
+
+    def _begin_form(self, mode: str, widgets) -> None:
+        """记录当前表单模式，并监听用户是否改动过任何输入控件。
+
+        必须在 setText/setValue 回填完成后调用，避免把程序化回填误判
+        为用户编辑。只有真正改动过，保存/求解前才自动提交，避免重建
+        元件并把未变化的结果误判为失效。
+        """
+        self._mode = mode
+        self._pending = False
+        for widget in widgets:
+            if isinstance(widget, QLineEdit):
+                widget.textChanged.connect(self._mark_pending)
+            elif isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(self._mark_pending)
+            elif isinstance(widget, QDoubleSpinBox):
+                widget.valueChanged.connect(self._mark_pending)
+            elif isinstance(widget, QCheckBox):
+                widget.toggled.connect(self._mark_pending)
+
+    def _mark_pending(self, *_args) -> None:
+        self._pending = True
+
+    def has_pending_changes(self) -> bool:
+        """当前属性页是否有尚未点击“应用修改”的输入。"""
+        return bool(getattr(self, "_pending", False))
+
+    def apply_pending(self) -> bool:
+        """保存/求解前自动提交未应用的表单；无改动时不做任何事。
+
+        返回 False 表示输入校验失败，调用方应中止保存或求解。
+        """
+        if not self.has_pending_changes():
+            return True
+        handler = {
+            "node": self._apply_node,
+            "component": self._apply_component,
+            "fluid": self._apply_fluid,
+        }.get(getattr(self, "_mode", None))
+        if handler is None:
+            self._pending = False
+            return True
+        return bool(handler())
 
     def show_overview(self) -> None:
         self._clear()
@@ -226,17 +273,20 @@ class PropertyPanel(QWidget):
         self._layout.addWidget(note)
         self._layout.addWidget(btn)
         self._add_stretch()
+        self._begin_form("node", (
+            self._edit_node_id, self._edit_pressure, self._edit_p0,
+            self._edit_t0, self._edit_inflow))
 
-    def _apply_node(self) -> None:
+    def _apply_node(self) -> bool:
         net = self._doc.network
         old = self._node_id
         new = self._edit_node_id.text().strip()
         if not new:
             QMessageBox.warning(self, "无效", "节点 ID 不能为空")
-            return
+            return False
         if new != old and new in net.nodes:
             QMessageBox.warning(self, "重名", f"节点 {new} 已存在")
-            return
+            return False
         # 保留压力/注入以外的键（画布布局坐标 x/y 等）
         old_props = net.nodes.get(old, {})
         props: dict = {k: v for k, v in old_props.items()
@@ -253,7 +303,7 @@ class PropertyPanel(QWidget):
                 props["inflow"] = float(text)
         except ValueError:
             QMessageBox.warning(self, "无效", "压力/总温/注入须为数字")
-            return
+            return False
         rebuilt = {new if k == old else k: props if k == old else v
                    for k, v in net.nodes.items()}
         net.nodes.clear()
@@ -266,6 +316,7 @@ class PropertyPanel(QWidget):
                     comp.downstream = new
         self._doc.mark_dirty()
         self.show_node(new)
+        return True
 
     # ------------------------------------------------------------ 元件
 
@@ -345,8 +396,12 @@ class PropertyPanel(QWidget):
         self._layout.addWidget(note)
         self._layout.addWidget(btn)
         self._add_stretch()
+        editors = [self._edit_comp_id, self._edit_up, self._edit_down,
+                   self._edit_r_in, self._edit_r_out, self._edit_cor]
+        editors += [w for w, _getter in self._param_editors.values()]
+        self._begin_form("component", editors)
 
-    def _apply_component(self) -> None:
+    def _apply_component(self) -> bool:
         net = self._doc.network
         old = self._comp.component_id
         new = self._edit_comp_id.text().strip()
@@ -354,22 +409,22 @@ class PropertyPanel(QWidget):
         down = self._edit_down.text().strip()
         if not (new and up and down):
             QMessageBox.warning(self, "无效", "元件 ID 与上下游节点不能为空")
-            return
+            return False
         if new != old and new in net.components:
             QMessageBox.warning(self, "重名", f"元件 {new} 已存在")
-            return
+            return False
         params: dict = {}
         try:
             for name, (_w, getter) in self._param_editors.items():
                 params[name] = getter()
         except ValueError:
             QMessageBox.warning(self, "无效", "数值参数格式错误")
-            return
+            return False
         try:
             new_comp = self._cls(new, up, down, **params)
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "参数错误", str(exc))
-            return
+            return False
         try:
             for key, edit in (("r_in", self._edit_r_in),
                               ("r_out", self._edit_r_out),
@@ -381,7 +436,7 @@ class PropertyPanel(QWidget):
                     setattr(new_comp, key, None)
         except ValueError:
             QMessageBox.warning(self, "无效", "旋转参数须为数字")
-            return
+            return False
         rebuilt = {new if k == old else k: new_comp if k == old else v
                    for k, v in net.components.items()}
         net.components.clear()
@@ -389,6 +444,7 @@ class PropertyPanel(QWidget):
         net.add_component(new_comp)  # 确保上下游节点已注册
         self._doc.mark_dirty()
         self.show_component(new)
+        return True
 
     # ------------------------------------------------------------ 工质
 
@@ -419,22 +475,25 @@ class PropertyPanel(QWidget):
         self._layout.addWidget(note)
         self._layout.addWidget(btn)
         self._add_stretch()
+        self._begin_form("fluid", (
+            self._edit_fluid_name, self._edit_fluid_temp, self._edit_rpm))
 
-    def _apply_fluid(self) -> None:
+    def _apply_fluid(self) -> bool:
         name = self._edit_fluid_name.currentText().strip()
         try:
             temperature = float(self._edit_fluid_temp.text())
             rpm = float(self._edit_rpm.text().strip() or 0.0)
         except ValueError:
             QMessageBox.warning(self, "无效", "温度/转速须为数字")
-            return
+            return False
         try:
             fluid = Fluid(name, temperature=temperature)
             _ = fluid.density  # 触发 CoolProp 校验流体名
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：CoolProp 异常弹窗提示
             QMessageBox.warning(self, "工质无效", f"CoolProp 无法计算物性：{exc}")
-            return
+            return False
         self._doc.fluid = fluid
         self._doc.network.rpm = rpm
         self._doc.mark_dirty()
         self.show_fluid()
+        return True

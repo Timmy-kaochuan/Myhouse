@@ -151,6 +151,35 @@ def test_optional_float_roundtrip_keeps_value(window):
     assert net.components["P1"].wall_temperature == pytest.approx(950.0)
 
 
+def test_save_applies_pending_wall_temperature(window, tmp_path):
+    """只填写壁温、未点“应用修改”就保存时，JSON 不能仍是 null。"""
+    import json
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=1.0, diameter=0.02))
+    prop = window._property
+    prop.show_component("P1")
+    assert prop.has_pending_changes() is False
+    widget, _getter = prop._param_editors["wall_temperature"]
+    widget.setText("850")
+    assert prop.has_pending_changes() is True
+
+    path = tmp_path / "pending_wall.json"
+    window._doc.path = str(path)
+    assert window._action_save() is True
+
+    assert net.components["P1"].wall_temperature == pytest.approx(850.0)
+    assert prop.has_pending_changes() is False
+    widget2, _ = prop._param_editors["wall_temperature"]
+    assert widget2.text() == "850"
+    with path.open(encoding="utf-8") as f:
+        data = json.load(f)
+    saved = {item["component_id"]: item for item in data["components"]}
+    assert saved["P1"]["params"]["wall_temperature"] == pytest.approx(850.0)
+
+
 def test_auto_optional_fd_stays_auto(window, tmp_path):
     """fd 自动估算值不回填为硬编码；显式值回填，且两种状态可持久化。"""
     from flowturbine.core.components import Elbow

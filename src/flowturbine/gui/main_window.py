@@ -443,6 +443,10 @@ class MainWindow(QMainWindow):
 
     def _confirm_discard(self) -> bool:
         """有未保存修改时询问用户；返回是否可以继续（丢弃/已保存）。"""
+        # 输入框里尚未点“应用修改”的内容也是修改：先尝试提交，
+        # 否则新建/打开工程会把这些输入静默丢弃。
+        if not self._commit_property_edits():
+            return False
         if not self._doc.dirty:
             return True
         ret = QMessageBox.question(
@@ -479,7 +483,23 @@ class MainWindow(QMainWindow):
         self._results.show_object(None, None)
         self._canvas.fit_all()
 
+    def _commit_property_edits(self) -> bool:
+        """保存/求解前自动应用属性页尚未提交的输入。
+
+        用户常在输入框填了壁温/边界后直接保存；若仍要求手动点
+        “应用修改”，界面上能看到值而 JSON 中仍是旧值（如 null）。
+        """
+        if not self._property.has_pending_changes():
+            return True
+        if self._property.apply_pending():
+            self.statusBar().showMessage(
+                "已自动应用属性面板中尚未提交的修改。", 4000)
+            return True
+        return False
+
     def _action_save(self) -> bool:
+        if not self._commit_property_edits():
+            return False
         if self._doc.path is None:
             return self._action_save_as()
         try:
@@ -490,6 +510,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _action_save_as(self) -> bool:
+        if not self._commit_property_edits():
+            return False
         path, _ = QFileDialog.getSaveFileName(
             self, "工程另存为", "project.json", _FILE_FILTER)
         if not path:
@@ -758,6 +780,8 @@ class MainWindow(QMainWindow):
 
     def _action_run(self, quiet: bool = False) -> None:
         """运行稳态仿真；quiet=True 时不弹错误对话框（供测试使用）。"""
+        if not self._commit_property_edits():
+            return
         try:
             results = SteadySolver(self._doc.network, self._doc.fluid).solve()
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：求解异常弹窗提示
