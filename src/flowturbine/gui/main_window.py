@@ -190,10 +190,8 @@ class MainWindow(QMainWindow):
         comp_btn.setMenu(comp_menu)
         tb.addWidget(comp_btn)
 
-        tb.addAction(act("删除选中", self._action_delete))
-        tb.addAction(act("复制元件", self._action_copy))
-        tb.addAction(act("粘贴元件", self._action_paste))
-        tb.addAction(act("自动布局", self._canvas.auto_layout))
+        # 低频建模操作（删除/复制/粘贴/自动布局）不占工具栏：保留在
+        # “建模”菜单与 Del/Ctrl+C/Ctrl+V/Ctrl+L 快捷键中，界面更简洁。
         snap_act = QAction("栅格吸附", self)
         snap_act.setCheckable(True)
         snap_act.setChecked(True)

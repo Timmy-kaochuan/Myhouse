@@ -33,6 +33,24 @@ def test_main_window_instantiates(window):
     window.close()  # 未修改状态，closeEvent 不应弹窗
 
 
+def test_toolbar_keeps_only_high_frequency_actions(window):
+    """低频建模按钮已从工具栏移除，但菜单动作/快捷键仍保留。"""
+    from PySide6.QtWidgets import QToolBar
+
+    tb = window.findChild(QToolBar, "mainToolbar")
+    assert tb is not None
+    texts = [a.text() for a in tb.actions()]
+    for removed in ("删除选中", "复制元件", "粘贴元件", "自动布局"):
+        assert removed not in texts
+    # 菜单中仍可执行（功能未删，只是不占工具栏）
+    menu_texts = [a.text() for top in window.menuBar().actions() if top.menu()
+                  for a in top.menu().actions()]
+    assert any("删除选中对象" in t for t in menu_texts)
+    assert any("复制元件" in t for t in menu_texts)
+    assert any("粘贴元件" in t for t in menu_texts)
+    assert any("自动布局" in t for t in menu_texts)
+
+
 def test_add_node_and_component(window):
     net = window._doc.network
     net.add_node("A", pressure=300000)
