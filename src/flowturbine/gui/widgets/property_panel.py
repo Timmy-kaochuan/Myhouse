@@ -224,12 +224,15 @@ class PropertyPanel(QWidget):
     # ------------------------------------------------------------ 节点
 
     def _set_node_lock(self, node_id: str, on: bool) -> None:
-        """锁定节点位置：拖动禁用、自动布局跳过（随工程文件持久化）。"""
+        """锁定节点位置：拖动禁用、自动布局跳过（随工程文件持久化）。
+
+        锁定属于布局元数据：标脏保存但不使仿真结果失效。
+        """
         props = self._doc.network.nodes.get(node_id)
         if props is None:
             return
         props["locked"] = bool(on)
-        self._doc.mark_dirty()
+        self._doc.mark_meta_dirty()
 
     def show_node(self, node_id: str) -> None:
         self._clear()

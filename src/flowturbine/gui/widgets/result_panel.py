@@ -10,9 +10,12 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFileDialog,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -38,6 +41,9 @@ class ResultPanel(QWidget):
 
     # 总表中点击某行：(kind, object_id)，主窗口据此联动模型树/画布
     object_selected = Signal(str, str)
+    # 历史结果下拉框切换/删除请求，主窗口据此切换显示或删除档案条目
+    history_selected = Signal(int)
+    history_delete_requested = Signal(int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -46,6 +52,26 @@ class ResultPanel(QWidget):
         self._status = QLabel("尚未运行仿真。通过“仿真 → 运行稳态仿真”计算。")
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
+
+        # 历史结果条：随工程自动保存的各次计算结果，可切换查看与删除
+        bar = QWidget()
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(QLabel("保存的结果"))
+        self._history_combo = QComboBox()
+        self._history_combo.setEnabled(False)
+        self._history_combo.currentIndexChanged.connect(
+            self.history_selected.emit)
+        self._history_combo.setToolTip(
+            "随工程自动保存的各次计算结果；选择即可查看。\n"
+            "各条目对应保存时的模型参数，可能与当前模型不同。")
+        h.addWidget(self._history_combo, 1)
+        self._history_delete_btn = QPushButton("删除当前")
+        self._history_delete_btn.setEnabled(False)
+        self._history_delete_btn.setToolTip("删除当前选中的保存结果")
+        self._history_delete_btn.clicked.connect(self._on_delete_clicked)
+        h.addWidget(self._history_delete_btn)
+        layout.addWidget(bar)
 
         self._results_data: dict | None = None
         self._network = None
@@ -265,6 +291,34 @@ class ResultPanel(QWidget):
     def set_aero(self, aero: dict | None) -> None:
         """挂载气动量后处理结果（compute_aero 输出），下次 set_results 使用。"""
         self._aero = aero
+
+    # ------------------------------------------------------------ 历史结果
+
+    def set_history(self, entries: list[tuple[str, str]],
+                    select_index: int = -1) -> None:
+        """刷新历史结果下拉框（程序化刷新期间不发切换信号）。
+
+        entries 为 [(显示文本, 提示文本)]；select_index>=0 时同步
+        选中对应条目（不发切换请求，显示由调用方负责）。
+        """
+        combo = self._history_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for text, tip in entries:
+            combo.addItem(text)
+            combo.setItemData(combo.count() - 1, tip,
+                              Qt.ItemDataRole.ToolTipRole)
+        has = bool(entries)
+        combo.setEnabled(has)
+        self._history_delete_btn.setEnabled(has)
+        if 0 <= select_index < combo.count():
+            combo.setCurrentIndex(select_index)
+        combo.blockSignals(False)
+
+    def _on_delete_clicked(self) -> None:
+        if self._history_combo.isEnabled() and self._history_combo.count():
+            self.history_delete_requested.emit(
+                self._history_combo.currentIndex())
 
     def export_csv(self, path: str | None = None) -> str | None:
         """导出全网结果为 CSV（节点 + 元件两段，UTF-8 BOM 兼容 Excel）。

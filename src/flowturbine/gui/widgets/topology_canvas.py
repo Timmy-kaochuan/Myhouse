@@ -476,6 +476,9 @@ class TopologyCanvas(QGraphicsView):
         self._selection: tuple[str, str] | None = None
         self._result_payload: tuple = (None, None, None, None)  # (结果, 温度, 密度, 气动量)
         doc.changed.connect(self.rebuild)
+        # 布局元数据（拖动/自动布局/锁定）同样重建场景；重建末尾会按
+        # _result_payload 重挂结果标注，结果不丢失。
+        doc.meta_changed.connect(self.rebuild)
         self.rebuild()
 
     # ------------------------------------------------------------ 场景重建
@@ -595,7 +598,10 @@ class TopologyCanvas(QGraphicsView):
         self._grid_snap = bool(enabled)
 
     def commit_node_position(self, node_item: NodeItem) -> None:
-        """拖动结束：把节点位置写回文档并标脏（触发重建）。"""
+        """拖动结束：把节点位置写回文档。
+
+        仅布局变化（元数据）：标脏保存但不使仿真结果失效。
+        """
         props = self._doc.network.nodes.get(node_item.node_id)
         if props is None:
             return
@@ -605,16 +611,19 @@ class TopologyCanvas(QGraphicsView):
             node_item.setPos(x, y)
         if props.get("x") != x or props.get("y") != y:
             props["x"], props["y"] = x, y
-            self._doc.mark_dirty()
+            self._doc.mark_meta_dirty()
 
     def auto_layout(self) -> None:
-        """清除节点坐标触发自动圆环布局；锁定节点保留位置。"""
+        """清除节点坐标触发自动圆环布局；锁定节点保留位置。
+
+        同样仅布局变化：标脏保存但不使仿真结果失效。
+        """
         for props in self._doc.network.nodes.values():
             if props.get("locked"):
                 continue
             props.pop("x", None)
             props.pop("y", None)
-        self._doc.mark_dirty()
+        self._doc.mark_meta_dirty()
 
     def fit_all(self) -> None:
         """视野适配全部内容（求解/打开工程后调用，Flowmaster 惯例）。"""

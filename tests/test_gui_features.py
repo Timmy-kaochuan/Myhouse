@@ -366,6 +366,114 @@ def test_copy_params_no_other_same_type(window, monkeypatch):
     assert net.components["P1"].length == pytest.approx(3.0)
 
 
+# ---------------------------------------- 拖动保留结果 + 结果档案
+
+def _solve_simple(window):
+    from flowturbine.core.components import Pipe
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", inflow=-0.001)
+    net.add_component(Pipe("P1", "A", "B", length=50, diameter=0.05,
+                           roughness=4.6e-5))
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+
+
+def test_node_move_keeps_results(window, tmp_path):
+    """拖动节点只改布局元数据：标脏保存，结果表/画布标注/快照保留。"""
+    import json
+
+    _solve_simple(window)
+    assert window._last_results is not None
+    item = window._canvas._node_items["B"]
+    item.setPos(500.0, -300.0)
+    window._canvas.commit_node_position(item)
+    assert window._doc.dirty is True
+    assert window._last_results is not None  # 结果未失效
+    assert window._results._node_table.rowCount() == 2  # 表格未被清空
+    assert "P1" in window._canvas._comp_items  # 画布流量标注仍在
+    path = tmp_path / "moved.json"
+    window._doc.path = str(path)
+    assert window._action_save() is True
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["nodes"]["B"]["x"] == pytest.approx(500.0)
+    assert "results" in data  # 保存时结果随工程保留
+
+
+def test_auto_layout_keeps_results(window):
+    """自动布局同理：只改布局，不使结果失效。"""
+    _solve_simple(window)
+    window._canvas.auto_layout()
+    assert window._doc.dirty is True
+    assert window._last_results is not None
+    assert window._results._comp_table.rowCount() == 1
+
+
+def test_history_auto_saved_per_run(window, tmp_path):
+    """每次求解自动存档；相同参数去重；随工程保存与重开恢复。"""
+    import json
+
+    _solve_simple(window)
+    assert len(window._doc.results_history) == 1
+    assert window._results._history_combo.count() == 1
+    window._doc.network.components["P1"].length = 10.0
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+    assert len(window._doc.results_history) == 2
+    window._action_run(quiet=True)  # 相同参数重复计算：去重不新增
+    assert len(window._doc.results_history) == 2
+    assert window._results._history_combo.count() == 2
+
+    path = tmp_path / "hist.json"
+    window._doc.path = str(path)
+    assert window._action_save() is True
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(data["results_history"]) == 2
+
+    from flowturbine.gui.main_window import MainWindow
+    win2 = MainWindow()
+    try:
+        win2._doc.open_project(str(path))
+        assert len(win2._doc.results_history) == 2
+        assert win2._results._history_combo.count() == 2
+        assert win2._results._history_combo.isEnabled()
+    finally:
+        win2.close()
+
+
+def test_history_view_and_delete(window, tmp_path, monkeypatch):
+    """下拉框切换查看历史结果；删除条目后档案与文件同步。"""
+    import json
+
+    from PySide6.QtWidgets import QMessageBox
+
+    _solve_simple(window)
+    dp1 = window._last_results["components"]["P1"]["pressure_drop"]
+    window._doc.network.components["P1"].length = 10.0
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+    dp2 = window._last_results["components"]["P1"]["pressure_drop"]
+    assert dp1 != pytest.approx(dp2)  # 管长 5 倍变化，压降显著不同
+    # 切到第一条：显示旧参数下的结果
+    window._results._history_combo.setCurrentIndex(0)
+    assert window._last_results["components"]["P1"]["pressure_drop"] == \
+        pytest.approx(dp1)
+    # 删除当前选中的历史条目
+    monkeypatch.setattr(
+        "flowturbine.gui.main_window.QMessageBox.question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    window._results._history_delete_btn.click()
+    assert len(window._doc.results_history) == 1
+    assert window._results._history_combo.count() == 1
+    assert window._doc.dirty is True
+    path = tmp_path / "hist_del.json"
+    window._doc.path = str(path)
+    window._action_save()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(data["results_history"]) == 1
+
+
 def test_spinbox_wheel_disabled(window):
     """微调框禁用滚轮：滚动浏览面板不误改参数。"""
     window._action_add_component("Pipe")

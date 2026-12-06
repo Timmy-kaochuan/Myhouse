@@ -76,8 +76,10 @@ class MainWindow(QMainWindow):
         self._comp_clipboard = None  # 元件复制剪贴板（参数+旋转属性）
         self._doc = ProjectDocument(self)
         self._doc.changed.connect(self._on_doc_changed)
+        self._doc.meta_changed.connect(self._on_doc_meta_changed)
         self._doc.saved.connect(self._on_doc_saved)
         self._doc.results_loaded.connect(self._restore_results)
+        self._doc.results_loaded.connect(self._on_results_loaded_refresh)
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["对象", "ID / 类型"])
@@ -94,6 +96,9 @@ class MainWindow(QMainWindow):
         self._canvas.blank_clicked.connect(self._on_canvas_blank)
         self._results = ResultPanel()
         self._results.object_selected.connect(self._on_result_row_selected)
+        self._results.history_selected.connect(self._on_history_selected)
+        self._results.history_delete_requested.connect(
+            self._on_history_delete)
 
         # Flowmaster 式布局：中央画布 + 左模型树 + 右侧属性/结果分页
         self.setCentralWidget(self._canvas)
@@ -328,6 +333,10 @@ class MainWindow(QMainWindow):
             f"元件 {len(self._doc.network.components)} | "
             f"工质 {fluid.name} @ {fluid.temperature:.1f} K")
 
+    def _on_doc_meta_changed(self) -> None:
+        """位置/锁定/结果档案变化：仅刷新标题，结果与各视图保持。"""
+        self._update_title()
+
     def _rebuild_tree(self) -> None:
         tree = self._tree
         current = tree.currentItem()
@@ -463,6 +472,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             return
         self._doc.new_project()
+        self._refresh_history_combo()
         self._property.show_overview()
         self._results.clear_results()
         self._canvas.set_results(None)
@@ -504,7 +514,8 @@ class MainWindow(QMainWindow):
         if self._doc.path is None:
             return self._action_save_as()
         try:
-            self._doc.save_project(results=self._result_snapshot())
+            self._doc.save_project(results=self._result_snapshot(),
+                                   results_history=self._doc.results_history)
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：任何失败都弹窗而非崩溃
             QMessageBox.critical(self, "保存失败", str(exc))
             return False
@@ -518,7 +529,8 @@ class MainWindow(QMainWindow):
         if not path:
             return False
         try:
-            self._doc.save_project(path, results=self._result_snapshot())
+            self._doc.save_project(path, results=self._result_snapshot(),
+                                   results_history=self._doc.results_history)
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：任何失败都弹窗而非崩溃
             QMessageBox.critical(self, "保存失败", str(exc))
             return False
@@ -567,6 +579,60 @@ class MainWindow(QMainWindow):
         self._show_result_tab()
         self.statusBar().showMessage(
             "已从工程文件恢复上次仿真结果（修改模型后需重新求解）。", 8000)
+
+    # ------------------------------------------------------------ 结果档案
+
+    def _on_results_loaded_refresh(self, _snapshot) -> None:
+        """打开工程附带结果：同步历史下拉框并选中当前显示的条目。"""
+        self._refresh_history_combo(match_active=True)
+
+    def _refresh_history_combo(self, select_last: bool = False,
+                               match_active: bool = False) -> None:
+        """按当前结果档案刷新下拉框。
+
+        select_last：选中最新一条（求解后）。match_active：选中与当前
+        显示快照相同的条目（打开工程后）；两者均不发切换请求。
+        """
+        hist = self._doc.results_history
+        entries = [(e["name"], f"保存时间：{e['time']}") for e in hist]
+        select = -1
+        if select_last and hist:
+            select = len(hist) - 1
+        elif match_active and self._doc.saved_results is not None:
+            for i, e in enumerate(hist):
+                if e["results"] == self._doc.saved_results:
+                    select = i
+                    break
+        self._results.set_history(entries, select_index=select)
+
+    def _on_history_selected(self, index: int) -> None:
+        """下拉框选择历史结果：切换显示该次计算的快照。"""
+        if not (0 <= index < len(self._doc.results_history)):
+            return
+        entry = self._doc.results_history[index]
+        self._restore_results(entry["results"])
+        # 恢复过程不发 combo 信号：回选保持下拉框显示当前条目
+        combo = self._results._history_combo
+        combo.blockSignals(True)
+        combo.setCurrentIndex(index)
+        combo.blockSignals(False)
+        self.statusBar().showMessage(
+            f"已切换到保存的结果 {entry['name']}"
+            "（对应保存时的模型参数，可能与当前模型不同）。", 8000)
+
+    def _on_history_delete(self, index: int) -> None:
+        """删除按钮：确认后从结果档案中移除该条（保存后持久化）。"""
+        if not (0 <= index < len(self._doc.results_history)):
+            return
+        name = self._doc.results_history[index]["name"]
+        ret = QMessageBox.question(
+            self, "删除结果", f"删除保存的结果“{name}”？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        self._doc.delete_history_entry(index)
+        self._refresh_history_combo()
+        self.statusBar().showMessage(f"已删除保存的结果 {name}。")
 
     # ------------------------------------------------------------ 建模操作
 
@@ -856,3 +922,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"仿真{state}{extra}：{results['iterations']} 次牛顿迭代，"
             f"残差 {results['residual']:.3g} {unit}" + note)
+        # 结果档案：本次计算快照自动存档（相同结果去重），随工程保存
+        self._doc.add_history_entry(self._result_snapshot())
+        self._refresh_history_combo(select_last=True)

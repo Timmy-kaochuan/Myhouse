@@ -72,11 +72,14 @@ def _component_params(cls: type) -> tuple[str, ...]:
 
 
 def save_project(network: Network, fluid: Fluid, path: str,
-                 results: dict | None = None) -> None:
+                 results: dict | None = None,
+                 results_history: list[dict] | None = None) -> None:
     """将管网工程与工质物性序列化为 JSON。
 
     results 可选：最后一次收敛求解的结果快照（含水力/气动/温度），
     随工程保存后重新打开可直接查看，无需立即重算。
+    results_history 可选：结果档案 [{name, time, results}]，各次
+    计算在不同输入参数下的结果快照，供回看与删除。
     """
     data = {
         "format": _FORMAT,
@@ -90,6 +93,12 @@ def save_project(network: Network, fluid: Fluid, path: str,
     if results is not None:
         # 仅写 JSON 原生结构；NaN/Inf 不允许进入工程文件
         data["results"] = _json_safe(results)
+    if results_history:
+        data["results_history"] = [
+            {"name": str(e.get("name", "")),
+             "time": str(e.get("time", "")),
+             "results": _json_safe(e["results"])}
+            for e in results_history if isinstance(e.get("results"), dict)]
     for comp in network.components.values():
         cls_name = type(comp).__name__
         if cls_name not in COMPONENT_TYPES:
@@ -122,12 +131,13 @@ def save_project(network: Network, fluid: Fluid, path: str,
 
 def load_project(path: str) -> tuple[Network, Fluid]:
     """从 JSON 工程文件恢复 (管网, 工质)。"""
-    net, fluid, _results = load_project_with_results(path)
+    net, fluid, _results, _history = load_project_with_results(path)
     return net, fluid
 
 
-def load_project_with_results(path: str) -> tuple[Network, Fluid, dict | None]:
-    """同 load_project，额外返回文件内的结果快照（旧文件为 None）。"""
+def load_project_with_results(
+        path: str) -> tuple[Network, Fluid, dict | None, list[dict]]:
+    """同 load_project，额外返回 (结果快照, 结果档案)；旧文件均为空。"""
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -164,7 +174,18 @@ def load_project_with_results(path: str) -> tuple[Network, Fluid, dict | None]:
         for key, value in item.get("rotation", {}).items():
             setattr(comp, key, value)
     net.rpm = float(data.get("rpm", 0.0))
-    return net, fluid, data.get("results")
+    return net, fluid, data.get("results"), _parse_history(data)
+
+
+def _parse_history(data: dict) -> list[dict]:
+    """解析结果档案条目；结构不合规则的条目跳过（兼容旧文件）。"""
+    history = []
+    for e in data.get("results_history", []):
+        if isinstance(e, dict) and isinstance(e.get("results"), dict):
+            history.append({"name": str(e.get("name", "")),
+                            "time": str(e.get("time", "")),
+                            "results": e["results"]})
+    return history
 
 
 def _json_safe(value):
