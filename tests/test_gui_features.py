@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox
 
 from flowturbine.core.network import Network
 from flowturbine.core.topology_lint import lint_network
@@ -178,6 +178,50 @@ def test_lock_and_grid_snap(window):
     movable = item_a.GraphicsItemFlag.ItemIsMovable
     assert not (item_a.flags() & movable)
     assert item_b.flags() & movable
+
+
+def test_first_run_fills_aero_columns(window):
+    """首跑结果表即填满气动列（曾因 set_aero 顺序颠倒全为空）。"""
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    _add(net, "Pipe", "P1", "A", "B")
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+    node_table = window._results._node_table
+    assert node_table.rowCount() == 2
+    assert node_table.item(0, 2).text()  # 总压列非空
+
+
+def test_export_csv_no_results_message(window, monkeypatch):
+    """未求解点导出：弹窗提示而非无反应。"""
+    shown = []
+    monkeypatch.setattr(
+        "flowturbine.gui.main_window.QMessageBox.information",
+        lambda *a, **k: shown.append(True))
+    window._last_results = None
+    window._results.clear_results()
+    window._action_export_csv()
+    assert shown
+
+
+def test_spinbox_wheel_disabled(window):
+    """微调框禁用滚轮：滚动浏览面板不误改参数。"""
+    window._action_add_component("Pipe")
+    window._property.show_component("P-001")
+    spins = window._property.findChildren(QDoubleSpinBox)
+    assert spins
+
+    class _FakeWheel:
+        def __init__(self):
+            self.ignored = False
+
+        def ignore(self):
+            self.ignored = True
+
+    ev = _FakeWheel()
+    spins[0].wheelEvent(ev)
+    assert ev.ignored  # wheelEvent 直接 ignore，不消费、不改值
 
 
 def test_lock_persist_roundtrip(window, tmp_path):

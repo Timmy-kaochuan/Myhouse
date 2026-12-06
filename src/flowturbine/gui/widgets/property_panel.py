@@ -83,6 +83,20 @@ def default_component_params(cls: type) -> dict:
     return params
 
 
+class _NoWheelSpinBox(QDoubleSpinBox):
+    """禁止滚轮改值：面板滚动浏览时鼠标划过微调框不再误改参数。"""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class _NoWheelComboBox(QComboBox):
+    """同上：滚轮不再切换下拉选项（工质/换热公式等）。"""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 def _make_editor(default: object, annotation: object):
     """按参数类型创建编辑控件，返回 (控件, 取值函数)。"""
     if annotation is bool:
@@ -101,7 +115,7 @@ def _make_editor(default: object, annotation: object):
             edit.setText(f"{default:.6g}")
         return edit, (lambda: None if not edit.text().strip()
                       else float(edit.text()))
-    spin = QDoubleSpinBox()
+    spin = _NoWheelSpinBox()
     spin.setRange(-1e12, 1e12)
     spin.setDecimals(6)
     if isinstance(default, (int, float)) and not isinstance(default, bool):
@@ -361,7 +375,7 @@ class PropertyPanel(QWidget):
         fluid = self._doc.fluid
         box = QGroupBox("工质")
         form = QFormLayout(box)
-        self._edit_fluid_name = QComboBox()
+        self._edit_fluid_name = _NoWheelComboBox()
         self._edit_fluid_name.addItems(_COMMON_FLUIDS)
         if fluid.name not in _COMMON_FLUIDS:  # 兼容旧工程的自定义工质
             self._edit_fluid_name.addItem(fluid.name)

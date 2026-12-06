@@ -539,11 +539,16 @@ class MainWindow(QMainWindow):
         self._on_canvas_selection(kind, target)
 
     def _action_export_csv(self) -> None:
-        """导出仿真结果 CSV；未求解时仅提示。"""
+        """导出仿真结果 CSV；未求解时弹窗提示（此前仅状态栏小字易被忽略）。"""
         if self._last_results is None:
-            self.statusBar().showMessage("暂无结果可导出，请先运行仿真。")
+            QMessageBox.information(
+                self, "导出结果",
+                "暂无可导出的仿真结果，请先运行仿真。\n"
+                "注意：修改模型或拖动节点后旧结果会失效，需重新求解。")
             return
-        self._results.export_csv()
+        path = self._results.export_csv()
+        if path:
+            self.statusBar().showMessage(f"结果已导出：{path}")
 
     def _action_run(self, quiet: bool = False) -> None:
         """运行稳态仿真；quiet=True 时不弹错误对话框（供测试使用）。"""
@@ -556,7 +561,6 @@ class MainWindow(QMainWindow):
             if not quiet:
                 QMessageBox.critical(self, "仿真失败", str(exc))
             return
-        self._results.set_results(results, self._doc.network)
         self._result_dock.show()
         self._result_dock.raise_()
         self._canvas.fit_all()
@@ -586,7 +590,10 @@ class MainWindow(QMainWindow):
             node_t = {nid: inlet_t for nid in self._doc.network.nodes}
         aero = compute_aero(self._doc.network, results, self._doc.fluid,
                             node_temperatures=node_t)
+        # 先挂气动量再渲染：set_results 一次性填全节点/元件表
+        # （此前顺序颠倒，首跑总压/总温/马赫列全为空）
         self._results.set_aero(aero)
+        self._results.set_results(results, self._doc.network)
         self._canvas.set_results(results, node_t,
                                  density=self._doc.fluid.density,
                                  aero=aero)
