@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -143,6 +144,8 @@ class PropertyPanel(QWidget):
         self._doc = doc
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(4, 4, 4, 4)
+        # 复制选择圆点的记忆：(元件类型, 参数名) -> 是否勾选
+        self._radio_memory: dict[tuple[str, str], bool] = {}
         self.show_overview()
 
     # ------------------------------------------------------------ 视图构建
@@ -338,6 +341,7 @@ class PropertyPanel(QWidget):
         form.addRow("上游节点", self._edit_up)
         form.addRow("下游节点", self._edit_down)
         self._param_editors: dict[str, tuple] = {}
+        self._param_radios: dict[str, QRadioButton] = {}
         aliases = _PARAM_ALIASES.get(self._cls.__name__, {})
         for name, default, annotation in _param_specs(self._cls):
             widget, getter = _make_editor(default, annotation)
@@ -365,7 +369,7 @@ class PropertyPanel(QWidget):
                     widget.setText(f"{float(current):.6g}")
             unit = _UNITS.get(name)
             label = f"{name} [{unit}]" if unit else name
-            form.addRow(label, widget)
+            form.addRow(self._make_param_cell(name, label), widget)
             self._param_editors[name] = (widget, getter)
 
         # 旋转效应组（动态属性，不进构造函数）
@@ -375,29 +379,33 @@ class PropertyPanel(QWidget):
         self._edit_r_in.setPlaceholderText("留空 = 不参与")
         if getattr(comp, "r_in", None) is not None:
             self._edit_r_in.setText(f"{comp.r_in:.6g}")
-        rot_form.addRow("进口半径 r_in [m]", self._edit_r_in)
+        rot_form.addRow(self._make_param_cell(
+            "r_in", "进口半径 r_in [m]"), self._edit_r_in)
         self._edit_r_out = QLineEdit()
         self._edit_r_out.setPlaceholderText("留空 = 不参与")
         if getattr(comp, "r_out", None) is not None:
             self._edit_r_out.setText(f"{comp.r_out:.6g}")
-        rot_form.addRow("出口半径 r_out [m]", self._edit_r_out)
+        rot_form.addRow(self._make_param_cell(
+            "r_out", "出口半径 r_out [m]"), self._edit_r_out)
         k_cor = getattr(comp, "coriolis_k", None)
         self._edit_cor = QLineEdit(
             f"{(1.0 if k_cor is None else k_cor):.6g}")
         self._edit_cor.setPlaceholderText("默认 1.0")
-        rot_form.addRow("科氏系数 coriolis_k [-]", self._edit_cor)
+        rot_form.addRow(self._make_param_cell(
+            "coriolis_k", "科氏系数 coriolis_k [-]"), self._edit_cor)
         rot_note = QLabel("离心增压 = ½ρω²(r_out²−r_in²)，外流为正驱动；"
                           "科氏摩擦乘子 M = 1+k·(ωD_h/w)，孔板不适用。")
         rot_note.setWordWrap(True)
 
-        note = QLabel("修改连接（上下游节点）会自动创建未注册的节点。")
+        note = QLabel("修改连接（上下游节点）会自动创建未注册的节点。\n"
+                      "参数前的圆点：勾选哪些，复制到同类元件时就复制哪些。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
         btn.clicked.connect(self._apply_component)
         btn_copy = QPushButton("参数复制到同类元件")
         btn_copy.setToolTip(
-            "将本元件的全部参数（不含 ID 与上下游连接）覆盖应用到\n"
-            "所有同类型元件；自动估算值（如 fd）不会被复制成硬编码。")
+            "将勾选的参数覆盖应用到所有同类型元件\n"
+            "（ID 与上下游连接不复制；自动估算值不会被复制成硬编码）。")
         btn_copy.clicked.connect(self._copy_params_to_same_type)
         btn_row = QHBoxLayout()
         btn_row.addWidget(btn)
@@ -412,6 +420,29 @@ class PropertyPanel(QWidget):
                    self._edit_r_in, self._edit_r_out, self._edit_cor]
         editors += [w for w, _getter in self._param_editors.values()]
         self._begin_form("component", editors)
+
+    def _make_param_cell(self, name: str, label: str) -> QWidget:
+        """参数标签 + 复制选择圆点：勾选哪些参数，复制时就复制哪些。
+
+        勾选状态按（元件类型, 参数名）记忆：面板重建（应用修改）后
+        自动恢复，避免重新选择。
+        """
+        radio = QRadioButton()
+        radio.setAutoExclusive(False)  # 圆点样式但允许多选
+        key = (self._cls.__name__, name)
+        radio.setChecked(self._radio_memory.get(key, True))
+        radio.toggled.connect(
+            lambda on, k=key: self._radio_memory.__setitem__(k, on))
+        radio.setToolTip("勾选：复制到同类元件时包含该参数")
+        text = QLabel(label)
+        cell = QWidget()
+        cell_l = QHBoxLayout(cell)
+        cell_l.setContentsMargins(0, 0, 0, 0)
+        cell_l.setSpacing(4)
+        cell_l.addWidget(radio)
+        cell_l.addWidget(text)
+        self._param_radios[name] = radio
+        return cell
 
     def _apply_component(self) -> bool:
         net = self._doc.network
@@ -459,11 +490,12 @@ class PropertyPanel(QWidget):
         return True
 
     def _copy_params_to_same_type(self) -> None:
-        """将当前元件的全部参数覆盖应用到所有同类型元件。
+        """将勾选的参数覆盖应用到所有同类型元件。
 
-        复制构造参数、旋转参数与“显式给定”标记；元件 ID 与上下游
-        连接保持不变。自动估算值（fd/heat_perimeter）未显式给定时
-        不复制硬编码，目标元件按各自几何重新估算。
+        参数前圆点决定复制范围：勾选的参数取源元件值，未勾选的
+        保留目标元件自己的值。元件 ID 与上下游连接始终不复制。
+        自动估算值（fd/heat_perimeter）未显式给定时按“自动”复制，
+        目标元件按各自几何重新估算。
         """
         # 面板里有未应用的输入先提交：保证复制的是当前所见
         if not self.apply_pending():
@@ -478,37 +510,57 @@ class PropertyPanel(QWidget):
                 self, "参数复制", f"没有其他 {cls.__name__} 元件可接收参数。")
             return
         aliases = _PARAM_ALIASES.get(cls.__name__, {})
-        params: dict = {}
+        src_params: dict = {}
         for name, _default, _annotation in _param_specs(cls):
             attr = aliases.get(name, name)
             if hasattr(src, attr):
-                params[name] = getattr(src, attr)
-        rotation = {k: getattr(src, k) for k in
-                    ("r_in", "r_out", "coriolis_k")
-                    if getattr(src, k, None) is not None}
-        explicit = {}
+                src_params[name] = getattr(src, attr)
+        src_rotation = {k: getattr(src, k) for k in
+                        ("r_in", "r_out", "coriolis_k")
+                        if getattr(src, k, None) is not None}
+        src_explicit = {}
         for name, flag in _AUTO_OPTIONAL.items():
-            if name in params and hasattr(src, flag):
-                explicit[name] = bool(getattr(src, flag))
-                if not explicit[name]:
-                    params[name] = None  # 自动值不复制成硬编码
+            if name in src_params and hasattr(src, flag):
+                src_explicit[name] = bool(getattr(src, flag))
+        # 按参数前圆点的勾选状态确定复制范围
+        sel_params = {n: v for n, v in src_params.items()
+                      if self._param_radios[n].isChecked()}
+        sel_rotation = {k: v for k, v in src_rotation.items()
+                        if self._param_radios[k].isChecked()}
+        n_sel = len(sel_params) + len(sel_rotation)
+        if n_sel == 0:
+            QMessageBox.information(
+                self, "参数复制", "未勾选任何参数：请点选参数前的圆点。")
+            return
         ret = QMessageBox.question(
             self, "参数复制",
-            f"将 {src.component_id} 的全部参数应用到其余 {len(targets)} 个"
-            f"{cls.__name__} 元件？\n（元件 ID 与上下游连接保持不变）",
+            f"将 {n_sel} 项勾选参数应用到其余 {len(targets)} 个"
+            f"{cls.__name__} 元件？\n（未勾选参数与元件 ID、上下游连接"
+            "保持不变）",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if ret != QMessageBox.StandardButton.Yes:
             return
         rebuilt: dict = {}
         try:
             for t in targets:
-                new_t = cls(t.component_id, t.upstream, t.downstream, **params)
-                for key, value in rotation.items():
+                merged: dict = {}
+                for name, _default, _annotation in _param_specs(cls):
+                    attr = aliases.get(name, name)
+                    # 勾选的取源元件值；未勾选的保留目标元件自身值
+                    merged[name] = (sel_params[name] if name in sel_params
+                                    else getattr(t, attr))
+                new_t = cls(t.component_id, t.upstream, t.downstream, **merged)
+                for key, value in sel_rotation.items():
                     setattr(new_t, key, value)
-                for name, is_explicit in explicit.items():
-                    flag = _AUTO_OPTIONAL.get(name)
-                    if flag and hasattr(new_t, flag):
-                        setattr(new_t, flag, is_explicit)
+                for name, flag in _AUTO_OPTIONAL.items():
+                    if not hasattr(new_t, flag):
+                        continue
+                    # 勾选的参数随源元件“显式/自动”状态；未勾选的
+                    # 保留目标元件原状态
+                    if name in sel_params:
+                        setattr(new_t, flag, src_explicit.get(name, True))
+                    else:
+                        setattr(new_t, flag, bool(getattr(t, flag, True)))
                 rebuilt[t.component_id] = new_t
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "参数复制失败", str(exc))

@@ -348,6 +348,54 @@ def test_copy_params_cancel_keeps_targets(window, monkeypatch):
     assert net.components["RC2"].eD == pytest.approx(0.05)  # 仍为默认值
 
 
+def test_copy_selected_params_only(window, monkeypatch):
+    """参数前圆点决定复制范围：勾选的复制，未勾选的保留目标自身值。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    from flowturbine.core.components import RibbedChannel
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    kw = {"length": 0.2, "hydraulic_diameter": 0.01, "flow_area": 1e-4}
+    rc1 = RibbedChannel("RC1", "A", "B", eD=0.0625, pe=8.0, **kw)
+    rc1.r_in = 0.1
+    rc1.r_out = 0.3
+    net.add_component(rc1)
+    net.add_component(RibbedChannel("RC2", "A", "B", **kw))
+
+    window._property.show_component("RC1")
+    prop = window._property
+    radios = prop._param_radios
+    assert all(r.isChecked() for r in radios.values())  # 默认全部勾选
+    # 只复制 wall_temperature 与 r_out
+    for name, radio in radios.items():
+        radio.setChecked(name in ("wall_temperature", "r_out"))
+    prop._param_editors["wall_temperature"][0].setText("950")
+    monkeypatch.setattr(
+        "flowturbine.gui.widgets.property_panel.QMessageBox.question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    prop._copy_params_to_same_type()
+
+    rc2 = net.components["RC2"]
+    assert rc2.wall_temperature == pytest.approx(950.0)  # 勾选：已复制
+    assert rc2.r_out == pytest.approx(0.3)               # 勾选：已复制
+    assert rc2.eD == pytest.approx(0.05)                 # 未勾选：保留默认
+    assert rc2.pe == pytest.approx(10.0)                 # 未勾选：保留默认
+    assert getattr(rc2, "r_in", None) is None            # 未勾选：保留原状态
+
+    # 全部取消勾选：提示不执行（复制后面板已重建，取最新圆点）
+    shown = []
+    monkeypatch.setattr(
+        "flowturbine.gui.widgets.property_panel.QMessageBox.information",
+        lambda *a, **k: shown.append(True))
+    for radio in prop._param_radios.values():
+        radio.setChecked(False)
+    prop._copy_params_to_same_type()
+    assert shown
+    assert net.components["RC2"].wall_temperature == pytest.approx(950.0)
+
+
 def test_copy_params_no_other_same_type(window, monkeypatch):
     """没有其他同类元件：弹窗提示且不修改任何对象。"""
     from flowturbine.core.components import Pipe
