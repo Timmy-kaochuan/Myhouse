@@ -6,8 +6,16 @@ import numpy as np
 from scipy.optimize import brentq
 
 from flowturbine.core.aero import is_gas
-from flowturbine.core.components import Orifice
 from flowturbine.core.network import Network
+
+
+def _is_orifice_like(comp) -> bool:
+    """孔板/节流孔判据（鸭子类型）：可压缩公式需要 Cd 与面积。
+
+    不直接 import Orifice——steady -> components -> thermal -> steady
+    会形成循环导入（thermal/solver 依赖 SteadySolver 做热耦合迭代）。
+    """
+    return hasattr(comp, "Cd") and hasattr(comp, "area")
 
 
 class _DensityFluid:
@@ -374,7 +382,7 @@ class SteadySolver:
         t_loc = max(self._t0_ref - v * v / (2.0 * fluid.cp), 30.0)
         return p_avg / (fluid.gas_constant * t_loc)
 
-    def _orifice_mass_flow(self, comp: Orifice, p_up: float, p_dn: float,
+    def _orifice_mass_flow(self, comp, p_up: float, p_dn: float,
                            fluid) -> float:
         """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）。
 
@@ -447,7 +455,7 @@ class SteadySolver:
                     q = comp.flow_at(dp_eff / m_sol, fluid)
             self._q_local[comp.component_id] = q  # 变物性 fluid_map 时密度≠参考
             return fluid.density * q
-        if isinstance(comp, Orifice):
+        if _is_orifice_like(comp):
             return self._orifice_mass_flow(comp, p_up, p_dn, fluid)
         p_avg = 0.5 * (p_up + p_dn)
         rho = fluid.density
