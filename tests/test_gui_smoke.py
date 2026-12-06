@@ -40,7 +40,8 @@ def test_toolbar_keeps_only_high_frequency_actions(window):
     tb = window.findChild(QToolBar, "mainToolbar")
     assert tb is not None
     texts = [a.text() for a in tb.actions()]
-    for removed in ("删除选中", "复制元件", "粘贴元件", "自动布局"):
+    for removed in ("删除选中", "复制元件", "粘贴元件", "自动布局",
+                    "栅格吸附", "导出CSV"):
         assert removed not in texts
     # 菜单中仍可执行（功能未删，只是不占工具栏）
     menu_texts = [a.text() for top in window.menuBar().actions() if top.menu()
@@ -49,6 +50,13 @@ def test_toolbar_keeps_only_high_frequency_actions(window):
     assert any("复制元件" in t for t in menu_texts)
     assert any("粘贴元件" in t for t in menu_texts)
     assert any("自动布局" in t for t in menu_texts)
+    assert any("栅格吸附" in t for t in menu_texts)
+    assert any("导出结果 CSV" in t for t in menu_texts)
+    # 吸附开关仍可用且默认开启
+    assert window._snap_action.isChecked() is True
+    window._snap_action.setChecked(False)
+    assert window._canvas._grid_snap is False
+    window._snap_action.setChecked(True)
 
 
 def test_add_node_and_component(window):

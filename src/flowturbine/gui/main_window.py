@@ -190,19 +190,15 @@ class MainWindow(QMainWindow):
         comp_btn.setMenu(comp_menu)
         tb.addWidget(comp_btn)
 
-        # 低频建模操作（删除/复制/粘贴/自动布局）不占工具栏：保留在
-        # “建模”菜单与 Del/Ctrl+C/Ctrl+V/Ctrl+L 快捷键中，界面更简洁。
+        # 栅格吸附默认开启；开关收进“视图”菜单，不占工具栏
         snap_act = QAction("栅格吸附", self)
         snap_act.setCheckable(True)
         snap_act.setChecked(True)
         snap_act.toggled.connect(self._canvas.set_grid_snap)
-        tb.addAction(snap_act)
+        self._snap_action = snap_act
         tb.addAction(act("拓扑校验", self._action_lint,
                          style.standardIcon(
                              QStyle.StandardPixmap.SP_DialogApplyButton)))
-        tb.addAction(act("导出CSV", self._action_export_csv,
-                         style.standardIcon(
-                             QStyle.StandardPixmap.SP_DriveHDIcon)))
         tb.addSeparator()
         tb.addAction(act("工质设置", self._action_fluid))
         run_act = act("运行仿真", lambda: self._action_run(),
@@ -279,6 +275,8 @@ class MainWindow(QMainWindow):
         act_res = m_view.addAction("仿真结果页")
         act_res.setShortcut("F7")
         act_res.triggered.connect(self._show_result_tab)
+        m_view.addSeparator()
+        m_view.addAction(self._snap_action)
 
         m_help = self.menuBar().addMenu("帮助(&H)")
         act_about = m_help.addAction("关于(&A)")
