@@ -33,6 +33,25 @@ def test_main_window_instantiates(window):
     window.close()  # 未修改状态，closeEvent 不应弹窗
 
 
+def test_model_menu_uses_labeled_sections(window):
+    """建模菜单仅用带标题的分割线区分元件库与元件操作，不建子菜单。"""
+    model_menu = next(
+        action.menu() for action in window.menuBar().actions()
+        if action.text().startswith("建模"))
+    actions = model_menu.actions()
+    texts = [action.text().replace("&", "") for action in actions]
+    operation_index = texts.index("元件操作")
+
+    assert texts[0] == "元件库" and actions[0].isSeparator()
+    assert actions[operation_index].isSeparator()
+    assert texts.index("添加节点(D)") < operation_index
+    assert texts.index("添加冷却通道(C)") < operation_index
+    operation_texts = texts[operation_index + 1:]
+    assert operation_texts[:4] == ["删除选中对象(L)", "复制元件(C)",
+                                   "粘贴元件(P)", "自动布局(A)"]
+    assert all(action.menu() is None for action in actions)
+
+
 def test_toolbar_keeps_only_high_frequency_actions(window):
     """低频建模按钮已从工具栏移除，但菜单动作/快捷键仍保留。"""
     from PySide6.QtWidgets import QToolBar

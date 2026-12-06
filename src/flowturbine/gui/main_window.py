@@ -230,15 +230,16 @@ class MainWindow(QMainWindow):
         act_exit.triggered.connect(self.close)
 
         m_model = self.menuBar().addMenu("建模(&M)")
+        m_model.addSection("元件库")
         act_node = m_model.addAction("添加节点(&D)")
         act_node.setShortcut("Ctrl+D")
         act_node.triggered.connect(self._action_add_node)
-        m_model.addSeparator()
         for type_name, text, _prefix in _COMPONENT_ACTIONS:
             act = m_model.addAction(text)
             act.triggered.connect(
                 lambda _=False, name=type_name: self._action_add_component(name))
 
+        m_model.addSection("元件操作")
         m_del = m_model.addAction("删除选中对象(&L)")
         m_del.setShortcut("Del")
         m_del.triggered.connect(self._action_delete)
