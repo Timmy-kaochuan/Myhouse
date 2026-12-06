@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QScrollArea,
     QStyle,
+    QTabWidget,
     QToolBar,
     QToolButton,
     QTreeWidget,
@@ -90,7 +91,7 @@ class MainWindow(QMainWindow):
         self._results = ResultPanel()
         self._results.object_selected.connect(self._on_result_row_selected)
 
-        # Flowmaster 式布局：中央画布 + 左模型树 + 右侧属性/结果上下分栏
+        # Flowmaster 式布局：中央画布 + 左模型树 + 右侧属性/结果分页
         self.setCentralWidget(self._canvas)
         self._build_docks()
         self._build_toolbar()
@@ -101,10 +102,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 布局构建
 
     def _build_docks(self) -> None:
-        """停靠窗口：左（模型树）、右（属性上 + 结果下，可拖动分隔）。
+        """停靠窗口：左模型树 + 右侧“属性/仿真结果”分页。
 
-        取消独立的底部结果栏：结果改为右侧上下文面板，选中谁就显示
-        谁的气动参数；“全部节点/全部元件”页保留全网总表与 CSV 导出。
+        属性表单较长，结果表也需要完整高度，因此二者用外层 QTabWidget
+        切换，而不是上下分栏；结果页内部再分当前对象/全部节点/元件。
         """
         self._tree_dock = QDockWidget("模型浏览器", self)
         self._tree_dock.setObjectName("dockModelTree")
@@ -112,30 +113,39 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
                            self._tree_dock)
 
-        self._prop_dock = QDockWidget("属性面板", self)
-        self._prop_dock.setObjectName("dockProperty")
-        self._prop_dock.setWidget(self._property_scroll)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
-                           self._prop_dock)
+        self._side_tabs = QTabWidget()
+        self._side_tabs.setDocumentMode(True)
+        self._side_tabs.addTab(self._property_scroll, "属性")
+        self._side_tabs.addTab(self._results, "仿真结果")
 
-        self._result_dock = QDockWidget("仿真结果（当前对象 / 全网总表）", self)
-        self._result_dock.setObjectName("dockResults")
-        self._result_dock.setWidget(self._results)
+        self._side_dock = QDockWidget("属性 / 仿真结果", self)
+        self._side_dock.setObjectName("dockSidePanel")
+        self._side_dock.setWidget(self._side_tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
-                           self._result_dock)
-        # 与属性面板同一右侧区域上下排列；分隔条可拖动调整高度
-        self.splitDockWidget(self._prop_dock, self._result_dock,
-                             Qt.Orientation.Vertical)
+                           self._side_dock)
+        # 兼容旧测试/旧代码的别名：原两个 dock 现在指向同一分页容器
+        self._prop_dock = self._side_dock
+        self._result_dock = self._side_dock
 
         features = (QDockWidget.DockWidgetFeature.DockWidgetMovable
                     | QDockWidget.DockWidgetFeature.DockWidgetClosable
                     | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
-        for dock in (self._tree_dock, self._prop_dock, self._result_dock):
+        for dock in (self._tree_dock, self._side_dock):
             dock.setFeatures(features)
-        self.resizeDocks([self._tree_dock, self._prop_dock], [260, 380],
+        self.resizeDocks([self._tree_dock, self._side_dock], [260, 420],
                          Qt.Orientation.Horizontal)
-        self.resizeDocks([self._prop_dock, self._result_dock], [420, 300],
-                         Qt.Orientation.Vertical)
+
+    def _show_property_tab(self) -> None:
+        """切到属性页；侧栏被关闭时重新打开。"""
+        self._side_dock.show()
+        self._side_dock.raise_()
+        self._side_tabs.setCurrentWidget(self._property_scroll)
+
+    def _show_result_tab(self) -> None:
+        """切到仿真结果页；侧栏被关闭时重新打开。"""
+        self._side_dock.show()
+        self._side_dock.raise_()
+        self._side_tabs.setCurrentWidget(self._results)
 
     def _build_toolbar(self) -> None:
         """主工具栏：文件 | 建模 | 仿真（图标取自系统样式）。"""
@@ -258,8 +268,15 @@ class MainWindow(QMainWindow):
         act_solve.triggered.connect(self._action_run)
 
         m_view = self.menuBar().addMenu("视图(&V)")
-        for dock in (self._tree_dock, self._prop_dock, self._result_dock):
-            m_view.addAction(dock.toggleViewAction())
+        m_view.addAction(self._tree_dock.toggleViewAction())
+        m_view.addAction(self._side_dock.toggleViewAction())
+        m_view.addSeparator()
+        act_prop = m_view.addAction("属性页")
+        act_prop.setShortcut("F6")
+        act_prop.triggered.connect(self._show_property_tab)
+        act_res = m_view.addAction("仿真结果页")
+        act_res.setShortcut("F7")
+        act_res.triggered.connect(self._show_result_tab)
 
         m_help = self.menuBar().addMenu("帮助(&H)")
         act_about = m_help.addAction("关于(&A)")
@@ -492,6 +509,7 @@ class MainWindow(QMainWindow):
         nid = self._unique_node_id()
         self._doc.network.add_node(nid)
         self._doc.mark_dirty()
+        self._show_property_tab()
         self._property.show_node(nid)
 
     def _action_add_component(self, type_name: str) -> None:
@@ -505,6 +523,7 @@ class MainWindow(QMainWindow):
                    **default_component_params(cls))
         self._doc.network.add_component(comp)
         self._doc.mark_dirty()
+        self._show_property_tab()
         self._property.show_component(cid)
 
     def _action_copy(self) -> None:
@@ -568,6 +587,7 @@ class MainWindow(QMainWindow):
                 setattr(comp, flag, is_explicit)
         self._doc.network.add_component(comp)
         self._doc.mark_dirty()
+        self._show_property_tab()
         self._property.show_component(cid)
         self._on_canvas_selection("component", cid)
 
@@ -594,9 +614,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 仿真
 
     def _action_fluid(self) -> None:
-        """工质设置：表单画在属性面板中，面板被关闭时先把它显示出来。"""
-        self._prop_dock.show()
-        self._prop_dock.raise_()
+        """工质设置：表单画在属性页中，自动切到该页。"""
+        self._show_property_tab()
         self._property.show_fluid()
 
     def _action_lint(self) -> None:
@@ -650,6 +669,10 @@ class MainWindow(QMainWindow):
             self._tree.blockSignals(True)
             self._tree.setCurrentItem(item)
             self._tree.blockSignals(False)
+        if focus:
+            # 校验问题跳转：直接展示可编辑的属性页；结果总表行点击
+            # (focus=False) 则留在结果页连续巡检。
+            self._show_property_tab()
         if kind == "node":
             self._property.show_node(obj_id)
         else:
@@ -680,8 +703,7 @@ class MainWindow(QMainWindow):
             if not quiet:
                 QMessageBox.critical(self, "仿真失败", str(exc))
             return
-        self._result_dock.show()
-        self._result_dock.raise_()
+        self._show_result_tab()
         self._canvas.fit_all()
         # 温度场（尽力而为）：无热边界/环网时按绝热处理——全场温度
         # 等于工质温度（绝热无功流动中总温守恒、静温随流速微降）

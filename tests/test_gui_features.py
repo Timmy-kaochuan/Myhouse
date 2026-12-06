@@ -232,11 +232,34 @@ def test_result_table_row_click_jumps_and_keeps_tab(window):
     assert window._results._detail_id == "P1"
 
 
-def test_results_docked_right_below_property(window):
-    """结果面板位于右侧、与属性上下排列，不再占底部区域。"""
-    area = window.dockWidgetArea(window._result_dock)
+def test_side_panel_tabs_property_and_results(window):
+    """属性/结果为同一右侧停靠内的分页，而非上下两个停靠栏。"""
+    area = window.dockWidgetArea(window._side_dock)
     assert area == Qt.DockWidgetArea.RightDockWidgetArea
-    assert window._result_dock.widget() is window._results
+    assert window._side_tabs.count() == 2
+    assert window._side_tabs.widget(0) is window._property_scroll
+    assert window._side_tabs.widget(1) is window._results
+    # 两个旧别名指向同一容器，视图菜单不会重复列出
+    assert window._prop_dock is window._result_dock is window._side_dock
+
+
+def test_run_switches_to_result_tab(window):
+    """F5 求解后自动切到结果页；之后树选中不抢右侧页签。"""
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    _add(net, "Pipe", "P1", "A", "B")
+    window._doc.mark_dirty()
+    window._show_property_tab()
+    window._action_run(quiet=True)
+    assert window._side_tabs.currentWidget() is window._results
+    # 在结果页内选另一个对象：保持结果页，仅刷新详情
+    window._tree.setCurrentItem(window._find_tree_item(("node", "B")))
+    assert window._side_tabs.currentWidget() is window._results
+    assert "节点 B" in window._results._detail_table.item(0, 0).text()
+    # 新增元件需要编辑参数：自动回到属性页
+    window._action_add_node()
+    assert window._side_tabs.currentWidget() is window._property_scroll
 
 
 def test_export_csv_no_results_message(window, monkeypatch):
