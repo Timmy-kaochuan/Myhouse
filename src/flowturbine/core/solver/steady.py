@@ -163,7 +163,8 @@ class SteadySolver:
         换热-水力交替迭代用）；缺省元件退回构造时的统一 fluid。
 
         返回:
-            {"converged": bool, "iterations": int, "residual": [m^3/s],
+            {"converged": bool, "iterations": int, "residual": [m³/s]
+             （气体为 kg/s，见 __init__.tol）,
              "node_pressures": {节点id: [Pa]},
              "components": {元件id: {"flow_rate": [m^3/s]（带方向）,
                                      "pressure_drop": [Pa]}}}

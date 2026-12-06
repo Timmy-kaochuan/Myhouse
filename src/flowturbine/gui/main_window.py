@@ -774,11 +774,18 @@ class MainWindow(QMainWindow):
             inlet_t = next(iter(t0_nodes.values()))  # 单一总温源：以其为进口总温
         note = ""
         element_t = None
+        thermal_passes = None
         try:
             thermal = ThermalSolver(
                 self._doc.network, self._doc.fluid.name,
                 inlet_temperature=inlet_t).solve()
             if thermal.converged:
+                # 显示热-水力交替迭代收敛后的最终流场，而不是换热前的
+                # 初始流场（强换热时孔板流量可差几个百分点）。否则用户
+                # 再点一次仿真只是借热启动看到另一版初值，易误以为
+                # “多算一次精度更高”。
+                results = thermal.hydraulic
+                thermal_passes = thermal.outer_iterations
                 node_t = thermal.node_temperatures
                 # 元件级进出口温度（沿流向、含换热温升、倒灌方向正确）
                 element_t = {cid: (row["t_in"], row["t_out"])
@@ -813,6 +820,8 @@ class MainWindow(QMainWindow):
             extra = "（可压缩）"
             if results.get("choked"):
                 extra += f"，壅塞孔板: {', '.join(results['choked'])}"
+        if thermal_passes is not None:
+            extra += f"，热耦合 {thermal_passes} 轮"
         self.statusBar().showMessage(
-            f"仿真{state}{extra}：{results['iterations']} 次迭代，"
+            f"仿真{state}{extra}：{results['iterations']} 次牛顿迭代，"
             f"残差 {results['residual']:.3g} {unit}" + note)

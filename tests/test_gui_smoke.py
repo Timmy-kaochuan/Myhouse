@@ -200,6 +200,44 @@ def test_run_simulation_populates_tables(window):
     assert "收敛" in results._status.text()
 
 
+def test_gui_shows_final_thermal_coupled_hydraulics(window):
+    """界面结果取热-水力耦合最终解，不丢弃 ThermalSolver.hydraulic。
+
+    强换热+孔板场景下初始流场与最终流场可达数个百分点；若显示初值，
+    用户会误以为“再点一次求解才更准”。
+    """
+    from flowturbine.core.components import Orifice, RibbedChannel
+    from flowturbine.core.fluid import Fluid
+    from flowturbine.core.thermal.solver import ThermalSolver
+
+    net = window._doc.network
+    window._doc.fluid = Fluid("Air", 700.0, 1.5e6)
+    net.add_node("s", pressure=1.5e6, total_temperature=700.0)
+    net.add_node("j")
+    net.add_node("a", pressure=1.0e5)
+    net.add_node("b", pressure=1.0e5)
+    kw = dict(length=0.2, hydraulic_diameter=0.01, flow_area=1e-4,
+              eD=0.0625, pe=10.0, angle=90.0, aspect=1.0)
+    net.add_component(RibbedChannel("R1", "s", "j",
+                                    wall_temperature=950.0, **kw))
+    net.add_component(Orifice("F1", "j", "a", diameter=0.001,
+                              Cd=0.7, count=20))
+    net.add_component(RibbedChannel("R2", "j", "b",
+                                    wall_temperature=800.0, **kw))
+    window._action_run(quiet=True)
+    shown = window._last_results
+    assert shown is not None and shown["converged"]
+    # 独立复算同一耦合过程，显示值必须等于最终热耦合水力解
+    th = ThermalSolver(net, "Air", inlet_temperature=700.0,
+                       reference_pressure=1.35e6, segments=20).solve()
+    assert th.converged
+    for cid in ("R1", "F1", "R2"):
+        assert shown["components"][cid]["mass_flow"] == pytest.approx(
+            th.hydraulic["components"][cid]["mass_flow"], rel=1e-7)
+    assert "热耦合" in window.statusBar().currentMessage()
+    assert "kg/s" in window._results._status.text()
+
+
 def test_save_keeps_results_and_reopen_restores(window, tmp_path):
     """保存不清空结果；结果随工程持久化，重开恢复表格/画布/详情。"""
     import json

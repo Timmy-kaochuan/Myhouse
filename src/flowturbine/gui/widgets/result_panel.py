@@ -210,7 +210,8 @@ class ResultPanel(QWidget):
         self._network = network
         state = "收敛" if results.get("converged") else "未收敛"
         prefix = "已从工程文件恢复上次结果" if restored else "稳态求解"
-        unit = "" if restored else " m³/s"
+        unit = "" if restored else (
+            " kg/s" if results.get("compressible") else " m³/s")
         self._status.setText(
             f"{prefix}：{state}，迭代 {results.get('iterations', '-')} 次，"
             f"最大节点残差 {results.get('residual', 0.0):.3g}{unit}"
