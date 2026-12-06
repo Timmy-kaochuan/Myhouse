@@ -201,15 +201,19 @@ class ResultPanel(QWidget):
         self._render_detail_placeholder(
             "模型已修改，旧结果已失效；请重新运行仿真")
 
-    def set_results(self, results: dict, network) -> None:
+    def set_results(self, results: dict, network,
+                    restored: bool = False) -> None:
         """填充求解结果。network 用于显示元件类型名。气动参数由
-        set_aero 单独填充（节点/元件的总温总压静温静压）。"""
+        set_aero 单独填充（节点/元件的总温总压静温静压）。
+        restored=True 表示数据来自工程文件快照而非本次求解。"""
         self._results_data = results
         self._network = network
         state = "收敛" if results.get("converged") else "未收敛"
+        prefix = "已从工程文件恢复上次结果" if restored else "稳态求解"
+        unit = "" if restored else " m³/s"
         self._status.setText(
-            f"稳态求解{state}：迭代 {results.get('iterations', '-')} 次，"
-            f"最大节点残差 {results.get('residual', 0.0):.3g} m³/s"
+            f"{prefix}：{state}，迭代 {results.get('iterations', '-')} 次，"
+            f"最大节点残差 {results.get('residual', 0.0):.3g}{unit}"
             + (f"，外层松弛 {results.get('outer_passes', 1)} 轮"
                if results.get("outer_passes", 1) > 1 else ""))
 

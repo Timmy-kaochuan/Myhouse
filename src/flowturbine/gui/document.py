@@ -13,7 +13,12 @@ from flowturbine.io import project_io
 class ProjectDocument(QObject):
     """当前打开的工程；是 GUI 与核心模型的唯一桥梁。"""
 
+    # 模型内容被修改（需使旧结果失效）；new/open 也用它触发重建
     changed = Signal()
+    # 仅保存完成：标题/dirty 状态更新，不得清空已有仿真结果
+    saved = Signal()
+    # 工程已载入且附带结果快照（主窗口据此恢复结果视图）
+    results_loaded = Signal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -21,6 +26,7 @@ class ProjectDocument(QObject):
         self.fluid = Fluid("Water", 293.15)
         self.path: str | None = None
         self.dirty = False
+        self.saved_results: dict | None = None
 
     # ------------------------------------------------------------ 文件操作
 
@@ -30,28 +36,44 @@ class ProjectDocument(QObject):
         self.fluid = Fluid("Water", 293.15)
         self.path = None
         self.dirty = False
+        self.saved_results = None
         self.changed.emit()
 
-    def open_project(self, path: str) -> None:
-        """从 JSON 工程文件载入。失败时抛出异常且不改变当前状态。"""
-        network, fluid = project_io.load_project(path)
+    def open_project(self, path: str) -> dict | None:
+        """从 JSON 工程载入，返回随文件保存的结果快照（无则 None）。
+
+        失败时抛出异常且不改变当前状态。
+        """
+        network, fluid, snapshot = project_io.load_project_with_results(path)
         self.network = network
         self.fluid = fluid
         self.path = path
         self.dirty = False
+        self.saved_results = snapshot
         self.changed.emit()
+        if snapshot is not None:
+            self.results_loaded.emit(snapshot)
+        return snapshot
 
-    def save_project(self, path: str | None = None) -> None:
-        """保存到 path（缺省为当前路径）。失败时抛出异常。"""
+    def save_project(self, path: str | None = None,
+                     results: dict | None = None) -> None:
+        """保存到 path（缺省当前路径）。results 为可选仿真结果快照。
+
+        保存成功只发 saved（不发 changed）：保存不是模型修改，已有
+        结果和画布标注必须保留。
+        """
         if path is not None:
             self.path = path
-        project_io.save_project(self.network, self.fluid, self.path)
+        project_io.save_project(self.network, self.fluid, self.path,
+                                results=results)
         self.dirty = False
-        self.changed.emit()
+        self.saved_results = results
+        self.saved.emit()
 
     # ------------------------------------------------------------ 编辑操作
 
     def mark_dirty(self) -> None:
         """记录一次用户修改并通知视图刷新。"""
         self.dirty = True
+        self.saved_results = None
         self.changed.emit()

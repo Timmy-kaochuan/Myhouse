@@ -174,6 +174,67 @@ def test_run_simulation_populates_tables(window):
     assert "收敛" in results._status.text()
 
 
+def test_save_keeps_results_and_reopen_restores(window, tmp_path):
+    """保存不清空结果；结果随工程持久化，重开恢复表格/画布/详情。"""
+    import json
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B", pressure=100000)
+    net.add_component(Pipe("P1", "A", "B", length=1.0, diameter=0.02))
+    window._doc.mark_dirty()
+    window._action_run(quiet=True)
+    assert window._last_results is not None
+    q_before = dict(window._last_results["components"]["P1"])
+    path = str(tmp_path / "with_results.json")
+    window._doc.path = path  # 绕过保存对话框，走真实保存动作
+    assert window._action_save() is True
+    # 关键回归：保存不是模型修改，结果与画布标注必须仍在
+    assert window._last_results is not None
+    assert window._results._comp_table.rowCount() == 1
+    assert window._results._node_table.rowCount() == 2
+    assert "P1" in window._canvas._comp_items
+    assert window._doc.dirty is False
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    assert data["results"]["hydro"]["components"]["P1"]["flow_rate"] == \
+        pytest.approx(q_before["flow_rate"])
+
+    # 模拟关闭后重开：新窗口打开同一文件，无需求解即有结果
+    from flowturbine.gui.main_window import MainWindow
+    window2 = MainWindow()
+    try:
+        snapshot = window2._doc.open_project(path)
+        assert snapshot is not None
+        assert window2._last_results is not None
+        assert window2._results._comp_table.rowCount() == 1
+        assert window2._results._node_table.rowCount() == 2
+        assert window2._results._aero is not None
+        assert window2._canvas._result_payload[0] is not None
+        assert window2._last_results["components"]["P1"]["flow_rate"] == \
+            pytest.approx(q_before["flow_rate"])
+        # 详情页可直接显示恢复结果
+        window2._tree.setCurrentItem(
+            window2._find_tree_item(("component", "P1")))
+        assert "元件 P1" in window2._results._detail_table.item(0, 0).text()
+    finally:
+        window2.close()
+
+
+def test_open_legacy_project_without_results(window, tmp_path):
+    """旧工程无 results 段：正常打开，不伪造结果。"""
+    path = str(tmp_path / "legacy.json")
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=1.0, diameter=0.02))
+    from flowturbine.io.project_io import save_project
+    save_project(net, window._doc.fluid, path)  # 不带 results
+    assert window._doc.open_project(path) is None
+    assert window._last_results is None
+    assert window._results._comp_table.rowCount() == 0
+
+
 def test_open_and_save_project(window, tmp_path):
     net = window._doc.network
     net.add_node("A", pressure=300000)

@@ -71,9 +71,13 @@ class MainWindow(QMainWindow):
         self.resize(1280, 840)
 
         self._last_results = None  # 最近一次求解结果（供模型树状态标记）
+        self._last_aero = None     # 气动后处理（随结果快照保存）
+        self._last_node_t = None   # 温度场（画布节点标注）
         self._comp_clipboard = None  # 元件复制剪贴板（参数+旋转属性）
         self._doc = ProjectDocument(self)
         self._doc.changed.connect(self._on_doc_changed)
+        self._doc.saved.connect(self._on_doc_saved)
+        self._doc.results_loaded.connect(self._restore_results)
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["对象", "ID / 类型"])
@@ -288,20 +292,33 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ 视图刷新
 
-    def _on_doc_changed(self) -> None:
-        """文档变更：模型失效，清除旧结果标记，重建元件树。"""
-        had_results = self._last_results is not None
-        self._last_results = None
-        if had_results:
-            # 旧结果与新模型不再对应：表格、详情、点击命中一并清空
-            self._results.clear_results()
-        self._rebuild_tree()
+    def _on_doc_saved(self) -> None:
+        """保存完成：仅更新标题 dirty 标记，绝不能清空仿真结果。"""
+        self._update_title()
+        self.statusBar().showMessage(
+            f"已保存到 {self._doc.path}"
+            + ("（含仿真结果）" if self._last_results is not None else ""))
+
+    def _update_title(self) -> None:
         title = "FlowTurbine"
         if self._doc.path:
             title += f" - {os.path.basename(self._doc.path)}"
         if self._doc.dirty:
             title += " *"
         self.setWindowTitle(title)
+
+    def _on_doc_changed(self) -> None:
+        """文档变更：模型失效，清除旧结果标记，重建元件树。"""
+        had_results = self._last_results is not None
+        self._last_results = None
+        self._last_aero = None
+        self._last_node_t = None
+        if had_results:
+            # 旧结果与新模型不再对应：表格、详情、点击命中一并清空
+            self._results.clear_results()
+            self._canvas.set_results(None)
+        self._rebuild_tree()
+        self._update_title()
         fluid = self._doc.fluid
         self.statusBar().showMessage(
             f"节点 {len(self._doc.network.nodes)} | "
@@ -455,15 +472,16 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "打开失败", str(exc))
             return
         self._property.show_overview()
-        self._results.clear_results()
-        self._canvas.set_results(None)
+        # 结果清理/恢复由 doc.changed 与 doc.results_loaded 负责；
+        # 此处不能再无条件 clear_results，否则会抹掉刚载入的快照。
+        self._results.show_object(None, None)
         self._canvas.fit_all()
 
     def _action_save(self) -> bool:
         if self._doc.path is None:
             return self._action_save_as()
         try:
-            self._doc.save_project()
+            self._doc.save_project(results=self._result_snapshot())
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：任何失败都弹窗而非崩溃
             QMessageBox.critical(self, "保存失败", str(exc))
             return False
@@ -475,11 +493,55 @@ class MainWindow(QMainWindow):
         if not path:
             return False
         try:
-            self._doc.save_project(path)
+            self._doc.save_project(path, results=self._result_snapshot())
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：任何失败都弹窗而非崩溃
             QMessageBox.critical(self, "保存失败", str(exc))
             return False
         return True
+
+    # ------------------------------------------------------------ 结果快照
+
+    def _result_snapshot(self) -> dict | None:
+        """当前结果的可序列化快照；未求解/已失效时返回 None。"""
+        if self._last_results is None:
+            return None
+        return {
+            "hydro": self._last_results,
+            "aero": self._last_aero,
+            "node_temperatures": self._last_node_t,
+        }
+
+    def _restore_results(self, snapshot: dict) -> None:
+        """打开工程后恢复随文件保存的结果（不重新求解）。
+
+        仅恢复仍存在于当前拓扑中的对象，避免旧文件缺项导致表格异常；
+        结果页显示“已从工程文件恢复”，模型树同步倒灌/壅塞标记。
+        """
+        hydro = snapshot.get("hydro")
+        if not isinstance(hydro, dict):
+            return
+        net = self._doc.network
+        # 过滤已不存在的节点/元件，保持数据与当前网络一致
+        hydro = dict(hydro)
+        hydro["node_pressures"] = {
+            n: p for n, p in hydro.get("node_pressures", {}).items()
+            if n in net.nodes}
+        hydro["components"] = {
+            c: info for c, info in hydro.get("components", {}).items()
+            if c in net.components}
+        aero = snapshot.get("aero")
+        node_t = snapshot.get("node_temperatures")
+        self._last_results = hydro
+        self._last_aero = aero
+        self._last_node_t = node_t if isinstance(node_t, dict) else None
+        self._results.set_aero(aero)
+        self._results.set_results(hydro, net, restored=True)
+        self._canvas.set_results(hydro, self._last_node_t,
+                                 density=self._doc.fluid.density, aero=aero)
+        self._rebuild_tree()
+        self._show_result_tab()
+        self.statusBar().showMessage(
+            "已从工程文件恢复上次仿真结果（修改模型后需重新求解）。", 8000)
 
     # ------------------------------------------------------------ 建模操作
 
@@ -739,6 +801,8 @@ class MainWindow(QMainWindow):
                                  density=self._doc.fluid.density,
                                  aero=aero)
         self._last_results = results  # 供模型树状态标记（倒灌/壅塞）
+        self._last_aero = aero
+        self._last_node_t = node_t
         self._rebuild_tree()
         state = "收敛" if results["converged"] else "未收敛"
         unit = "kg/s" if results.get("compressible") else "m³/s"

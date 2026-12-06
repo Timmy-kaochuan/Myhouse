@@ -71,8 +71,13 @@ def _component_params(cls: type) -> tuple[str, ...]:
                  if p.name not in skip)
 
 
-def save_project(network: Network, fluid: Fluid, path: str) -> None:
-    """将管网工程与工质物性序列化为 JSON 文件。"""
+def save_project(network: Network, fluid: Fluid, path: str,
+                 results: dict | None = None) -> None:
+    """将管网工程与工质物性序列化为 JSON。
+
+    results 可选：最后一次收敛求解的结果快照（含水力/气动/温度），
+    随工程保存后重新打开可直接查看，无需立即重算。
+    """
     data = {
         "format": _FORMAT,
         "version": _VERSION,
@@ -82,6 +87,9 @@ def save_project(network: Network, fluid: Fluid, path: str) -> None:
         "nodes": {nid: dict(props) for nid, props in network.nodes.items()},
         "components": [],
     }
+    if results is not None:
+        # 仅写 JSON 原生结构；NaN/Inf 不允许进入工程文件
+        data["results"] = _json_safe(results)
     for comp in network.components.values():
         cls_name = type(comp).__name__
         if cls_name not in COMPONENT_TYPES:
@@ -114,6 +122,12 @@ def save_project(network: Network, fluid: Fluid, path: str) -> None:
 
 def load_project(path: str) -> tuple[Network, Fluid]:
     """从 JSON 工程文件恢复 (管网, 工质)。"""
+    net, fluid, _results = load_project_with_results(path)
+    return net, fluid
+
+
+def load_project_with_results(path: str) -> tuple[Network, Fluid, dict | None]:
+    """同 load_project，额外返回文件内的结果快照（旧文件为 None）。"""
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -150,4 +164,26 @@ def load_project(path: str) -> tuple[Network, Fluid]:
         for key, value in item.get("rotation", {}).items():
             setattr(comp, key, value)
     net.rpm = float(data.get("rpm", 0.0))
-    return net, fluid
+    return net, fluid, data.get("results")
+
+
+def _json_safe(value):
+    """递归把 numpy 标量/数组与非有限浮点转为 JSON 可序列化对象。"""
+    import math
+
+    import numpy as np
+
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return _json_safe(value.tolist())
+    if isinstance(value, (np.floating, float)):
+        v = float(value)
+        return v if math.isfinite(v) else None
+    if isinstance(value, (np.bool_, bool)):
+        return bool(value)
+    if isinstance(value, (np.integer, int)):
+        return int(value)
+    return value
