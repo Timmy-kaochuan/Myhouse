@@ -216,6 +216,73 @@ def test_film_hole_exhaust_leaves_network():
         res.components["RC1"]["mass_flow"], rel=0.3)
 
 
+def test_exhaust_boundary_shows_discharge_temperature():
+    """回归：排气（净流入）边界节点由到达流混合定温，不钳位进口温度。
+
+    此前所有压力边界都被播种为进口温度，换热通道出口腔（如叶尖
+    排气腔）显示 700 K 进口温度，温升被覆盖。
+    """
+    res = ThermalSolver(series_network(), "Air", inlet_temperature=700.0,
+                        reference_pressure=1.35e6, segments=10,
+                        max_outer=8).solve()
+    assert res.converged
+    c2 = res.components["RC2"]
+    assert c2["t_out"] > 700.0  # 换热后排气温度
+    assert res.node_temperatures["sink"] == pytest.approx(c2["t_out"], rel=1e-9)
+    # 供气边界仍是温度源
+    assert res.node_temperatures["supply"] == pytest.approx(700.0)
+
+
+def test_pass_through_boundary_mixed_not_clamped():
+    """穿越型边界（有到达流也有离开流，净零）：由到达流混合定温。"""
+    net = Network()
+    net.add_node("supply", pressure=1.5e6)
+    net.add_node("vent", pressure=1.2e6)
+    net.add_node("sink", pressure=1.0e6)
+    kw = {"hydraulic_diameter": 0.010, "flow_area": 1e-4,
+          "eD": 0.0625, "pe": 10.0, "angle": 90.0, "aspect": 1.0}
+    net.add_component(RibbedChannel("RC1", "supply", "mid", length=0.15,
+                                    wall_temperature=950.0, **kw))
+    net.add_component(Orifice("V1", "mid", "vent", diameter=0.004, Cd=0.7))
+    net.add_component(RibbedChannel("RC2", "mid", "sink", length=0.15,
+                                    wall_temperature=950.0, **kw))
+    res = ThermalSolver(net, "Air", inlet_temperature=700.0,
+                        reference_pressure=1.35e6, segments=10,
+                        max_outer=8).solve()
+    assert res.converged
+    assert res.components["RC1"]["t_out"] > 700.0
+    # vent 同时接收 RC1 排气与向 V1 排气：温度 = RC1 出口温度
+    assert res.node_temperatures["vent"] == pytest.approx(
+        res.components["RC1"]["t_out"], rel=1e-9)
+
+
+def test_backflow_branch_temps_follow_flow_direction():
+    """倒灌支路：元件温度沿真实流向传播，汇流节点按热容加权。"""
+    net = Network()
+    net.add_node("a", pressure=3.0e5)       # 入口供气
+    net.add_node("b", pressure=2.0e5)       # 高压"出口"——向网络倒灌
+    net.add_node("c", pressure=1.0e5)       # 低压出口
+    kw = {"hydraulic_diameter": 0.010, "flow_area": 1e-4,
+          "eD": 0.0625, "pe": 10.0, "angle": 90.0, "aspect": 1.0}
+    net.add_component(RibbedChannel("RC1", "a", "j", length=0.15,
+                                    wall_temperature=950.0, **kw))
+    net.add_component(RibbedChannel("RC2", "b", "j", length=0.15,
+                                    wall_temperature=950.0, **kw))
+    net.add_component(RibbedChannel("RC3", "j", "c", length=0.15,
+                                    wall_temperature=950.0, **kw))
+    res = ThermalSolver(net, "Air", inlet_temperature=700.0,
+                        reference_pressure=1.35e6, segments=10,
+                        max_outer=8).solve()
+    assert res.converged
+    # 两股来流都被加热后在 j 混合：混合温度介于两支出口之间
+    tj = res.node_temperatures["j"]
+    t1 = res.components["RC1"]["t_out"]
+    t2 = res.components["RC2"]["t_out"]
+    assert t1 > 700.0 and t2 > 700.0  # 倒灌支路同样被加热
+    assert min(t1, t2) - 1e-6 <= tj <= max(t1, t2) + 1e-6
+    assert res.components["RC3"]["t_in"] == pytest.approx(tj)
+
+
 def test_cycle_detection():
     """温度场出现有向环（n1→n2→n1）时 v1 明确报错而非死循环。
 

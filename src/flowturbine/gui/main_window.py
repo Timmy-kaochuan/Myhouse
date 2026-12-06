@@ -777,12 +777,17 @@ class MainWindow(QMainWindow):
         if len(t0_nodes) == 1:
             inlet_t = next(iter(t0_nodes.values()))  # 单一总温源：以其为进口总温
         note = ""
+        element_t = None
         try:
             thermal = ThermalSolver(
                 self._doc.network, self._doc.fluid.name,
                 inlet_temperature=inlet_t).solve()
             if thermal.converged:
                 node_t = thermal.node_temperatures
+                # 元件级进出口温度（沿流向、含换热温升、倒灌方向正确）
+                element_t = {cid: (row["t_in"], row["t_out"])
+                             for cid, row in thermal.components.items()
+                             if "t_in" in row}
             else:
                 note = "；温度场未收敛，按绝热处理"
         except Exception:  # noqa: BLE001  温度场标注失败不阻断稳态结果
@@ -792,7 +797,8 @@ class MainWindow(QMainWindow):
             # 按 T0−动温 计算当地静温（准一维可压缩）
             node_t = {nid: inlet_t for nid in self._doc.network.nodes}
         aero = compute_aero(self._doc.network, results, self._doc.fluid,
-                            node_temperatures=node_t)
+                            node_temperatures=node_t,
+                            element_temperatures=element_t)
         # 先挂气动量再渲染：set_results 一次性填全节点/元件表
         # （此前顺序颠倒，首跑总压/总温/马赫列全为空）
         self._results.set_aero(aero)

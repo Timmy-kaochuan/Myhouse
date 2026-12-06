@@ -153,6 +153,30 @@ class TestAdiabaticReference:
             400.0 + c["v"] ** 2 / (2 * fluid.cp), rel=1e-9)
 
 
+    def test_element_temperatures_override_nodes(self, air: Fluid) -> None:
+        """元件级温度（沿流向）优先于节点值：倒灌/汇流时显示真实
+        元件进出口温度而非混合温度。"""
+        net, fluid = _series_net({"pressure": 5.0e5})
+        net.components["P2"].wall_temperature = 450.0  # 非绝热网络
+        res = SteadySolver(net, fluid).solve()
+        aero = compute_aero(
+            net, res, fluid,
+            node_temperatures={"in": 300.0, "mid": 350.0, "out": 400.0},
+            element_temperatures={"P1": (300.0, 350.0),
+                                  "P2": (350.0, 400.0)})
+        c1 = aero["components"]["P1"]
+        assert c1["T_in"] == pytest.approx(300.0)
+        assert c1["T_out"] == pytest.approx(350.0)
+        c2 = aero["components"]["P2"]
+        assert c2["T_in"] == pytest.approx(350.0)
+        assert c2["T_out"] == pytest.approx(400.0)
+        # 非绝热气体端点总温仍 = 静温 + 动温
+        assert c2["T0_out"] == pytest.approx(
+            400.0 + c2["v"] ** 2 / (2 * fluid.cp), rel=1e-9)
+        # 节点表不受元件级温度影响
+        assert aero["nodes"]["out"]["T_s"] == pytest.approx(400.0)
+
+
 class TestTotalPressureBoundary:
     def test_total_bc_matches_equivalent_static_bc(self) -> None:
         """总压边界解与等效静压边界解流量一致（外层松弛收敛）。"""

@@ -60,8 +60,13 @@ def dynamic_pressure_rise(p_static: float, t_static: float, v: float,
     return total_pressure(p_static, t_static, v, gamma, r_gas) - p_static
 
 
-def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
+def compute_aero(network, results: dict, fluid, node_temperatures=None,
+                 element_temperatures=None) -> dict:
     """由稳态解与温度场计算节点/元件气动量。
+
+    element_temperatures 可选：{cid: (t_in, t_out)}，热求解器给出的
+    元件级进出口静温（沿流向、含换热温升、倒灌方向正确）。缺省时
+    元件端点温度取节点值。
 
     返回:
         {"nodes": {nid: {"p_s","T_s","P0","T0","v_ref"}},
@@ -114,8 +119,20 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None) -> dict:
         cid = comp.component_id
         q = abs(flows.get(cid, 0.0))
         v = comp.velocity(q) if hasattr(comp, "velocity") else 0.0
-        t_in, t0_in = _temps(comp.upstream, v)
-        t_out, t0_out = _temps(comp.downstream, v)
+        pair = (element_temperatures or {}).get(cid)
+        if adiabatic_ref is not None:
+            # 绝热：端口静温 = T0_ref − 动温（滞止解释），总温守恒
+            t_in = t_out = adiabatic_ref - v * v / (2.0 * cp)
+            t0_in = t0_out = adiabatic_ref
+        elif pair is not None:
+            # 换热元件：热求解器的元件级温度（沿流向；倒灌时入口在
+            # downstream 侧），汇流混合前的真实出口温度
+            t_in, t_out = float(pair[0]), float(pair[1])
+            t0_in = total_temperature(t_in, v, cp) if gas else t_in
+            t0_out = total_temperature(t_out, v, cp) if gas else t_out
+        else:
+            t_in, t0_in = _temps(comp.upstream, v)
+            t_out, t0_out = _temps(comp.downstream, v)
         p_up = results.get("node_pressures", {}).get(comp.upstream)
         p_dn = results.get("node_pressures", {}).get(comp.downstream)
         ma = mach_number(v, 0.5 * (t_in + t_out), gamma, r_gas)

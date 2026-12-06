@@ -1,0 +1,96 @@
+{
+  "format": "flowturbine-project",
+  "version": 1,
+  "fluid": {
+    "name": "Air",
+    "temperature": 293.1,
+    "pressure": 101325.0
+  },
+  "nodes": {
+    "N-001": {
+      "x": -10.806686046511633,
+      "y": -114.52470930232559
+    },
+    "N-002": {
+      "x": 149.0,
+      "y": -104.0
+    },
+    "N-003": {
+      "x": 270.0,
+      "y": -108.0,
+      "pressure": 109900.0
+    },
+    "N-004": {
+      "x": -111.0,
+      "y": -105.0,
+      "pressure": 110000.0
+    },
+    "N-005": {
+      "x": 51.8139534883721,
+      "y": -191.05523255813955,
+      "pressure": 109000.0
+    }
+  },
+  "components": [
+    {
+      "type": "Entrance",
+      "component_id": "EN-001",
+      "upstream": "N-004",
+      "downstream": "N-001",
+      "params": {
+        "diameter": 0.05,
+        "rounded": false,
+        "rc": 0.1
+      }
+    },
+    {
+      "type": "RibbedChannel",
+      "component_id": "RC-001",
+      "upstream": "N-001",
+      "downstream": "N-002",
+      "params": {
+        "length": 1.0,
+        "hydraulic_diameter": 1.0,
+        "flow_area": 1.0,
+        "eD": 0.05,
+        "pe": 10.0,
+        "angle": 90.0,
+        "aspect": 1.0,
+        "n_ribbed_walls": 2,
+        "correlation": "han_1988_orthogonal",
+        "wall_temperature": null,
+        "heat_perimeter": 4.0,
+        "roughness": 0.0
+      }
+    },
+    {
+      "type": "Exit",
+      "component_id": "EX-001",
+      "upstream": "N-002",
+      "downstream": "N-003",
+      "params": {
+        "diameter": 0.05
+      }
+    },
+    {
+      "type": "RibbedChannel",
+      "component_id": "RC-002",
+      "upstream": "N-001",
+      "downstream": "N-005",
+      "params": {
+        "length": 1.0,
+        "hydraulic_diameter": 1.0,
+        "flow_area": 1.0,
+        "eD": 0.05,
+        "pe": 10.0,
+        "angle": 90.0,
+        "aspect": 1.0,
+        "n_ribbed_walls": 2,
+        "correlation": "han_1988_orthogonal",
+        "wall_temperature": null,
+        "heat_perimeter": 4.0,
+        "roughness": 0.0
+      }
+    }
+  ]
+}

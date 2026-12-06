@@ -4,7 +4,9 @@ ThermalSolver 在水力解（SteadySolver）之上传播能量：
 
 1. 外循环：元件级物性 fluid_map -> SteadySolver.solve() 得流量场
 2. 按元件流量方向对网络做拓扑序能量传播：
-   - 压力边界节点视为温度源（节点 props["temperature"] 可覆盖源温）
+   - 净流出网络的边界节点视为温度源（节点 props["temperature"]
+     可覆盖源温）；排气（净流入）边界与穿越型边界不钳位，由到达
+     流按热容加权混合定温——否则换热后的排气温度会被进口温度覆盖
    - 换热元件（wall_temperature 非 None）沿流向分段积分（integrator）
    - 非换热元件温度直通；气膜孔等分流元件排气随质量流自然离网
    - 汇流节点按热容流量混合 T = Σ(ṁ·cp·T)/Σ(ṁ·cp)
@@ -120,9 +122,18 @@ class ThermalSolver:
         acc: dict[str, list[float]] = {}   # 节点 -> [ΣṁcpT, Σṁcp]
         pending_in = {n: len(v) for n, v in incoming.items()}
 
-        # 初始温度源：全部压力边界节点
+        # 初始温度源：净流出网络的边界节点（供气腔/总压源；无到达流
+        # 的滞止边界也播种，保持全零流网络可解）。排气（净流入）与
+        # 穿越型边界不播种——由到达流混合定温，排气温度如实显示。
+        net_out: dict[str, float] = dict.fromkeys(self.network.nodes, 0.0)
+        for cid, (src, dst, q) in edge.items():
+            m = abs(q) * self._seed_density(cid, hyd)
+            net_out[src] += m
+            net_out[dst] -= m
         for nid, props in self.network.nodes.items():
-            if props.get("pressure") is not None:
+            is_boundary = (props.get("pressure") is not None
+                           or props.get("total_pressure") is not None)
+            if is_boundary and (net_out[nid] > 0.0 or pending_in[nid] == 0):
                 node_t[nid] = self._source_temperature(nid)
 
         def comp_ready(cid: str) -> bool:
@@ -184,6 +195,11 @@ class ThermalSolver:
         comp = self.network.components[comp_id]
         p = hyd["node_pressures"]
         return 0.5 * (p[comp.upstream] + p[comp.downstream])
+
+    def _seed_density(self, comp_id: str, hyd: dict | None) -> float:
+        """播种判定用参考密度（进口温度 + 元件平均压力）。"""
+        return Fluid(self.fluid_name, self.inlet_temperature,
+                     self._comp_pressure(comp_id, hyd)).density
 
     def _mass_flow(self, comp_id: str, q: float, t: float,
                    hyd: dict | None) -> float:
