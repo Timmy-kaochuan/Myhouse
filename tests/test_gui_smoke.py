@@ -57,6 +57,17 @@ def test_toolbar_keeps_only_high_frequency_actions(window):
     window._snap_action.setChecked(False)
     assert window._canvas._grid_snap is False
     window._snap_action.setChecked(True)
+    # 工具栏可隐藏，并能从“视图”菜单恢复（需先 show，未显示窗口的
+    # 工具栏可见性尚未由 Qt 初始化）
+    window.show()
+    QApplication.processEvents()
+    toggle = window._toolbar.toggleViewAction()
+    assert toggle.text() == "主工具栏"
+    assert toggle.isChecked() is True
+    toggle.trigger()
+    assert toggle.isChecked() is False and window._toolbar.isHidden()
+    toggle.trigger()
+    assert toggle.isChecked() is True and not window._toolbar.isHidden()
 
 
 def test_add_node_and_component(window):

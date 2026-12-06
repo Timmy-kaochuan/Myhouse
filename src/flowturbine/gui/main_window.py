@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.setMovable(False)
         self.addToolBar(tb)
+        self._toolbar = tb
         style = self.style()
 
         def act(text, slot, icon=None):
@@ -266,6 +267,11 @@ class MainWindow(QMainWindow):
         act_solve.triggered.connect(self._action_run)
 
         m_view = self.menuBar().addMenu("视图(&V)")
+        # 工具栏隐藏/显示：隐藏后仍可从本菜单恢复
+        toolbar_toggle = self._toolbar.toggleViewAction()
+        toolbar_toggle.setText("主工具栏")
+        m_view.addAction(toolbar_toggle)
+        m_view.addSeparator()
         m_view.addAction(self._tree_dock.toggleViewAction())
         m_view.addAction(self._side_dock.toggleViewAction())
         m_view.addSeparator()
