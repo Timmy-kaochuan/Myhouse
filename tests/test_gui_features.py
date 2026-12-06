@@ -274,6 +274,98 @@ def test_export_csv_no_results_message(window, monkeypatch):
     assert shown
 
 
+# ------------------------------------------------------------ 参数复制
+
+def test_copy_params_to_same_type(window, monkeypatch):
+    """参数复制：一个元件的全部参数覆盖到其余同类型元件。
+
+    不改 ID/上下游；其他类型元件不受影响；面板未应用的输入先提交
+    再复制；显式给定标记与旋转参数一并复制。
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    from flowturbine.core.components import Pipe, RibbedChannel
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_node("C")
+    kw = {"length": 0.2, "hydraulic_diameter": 0.01, "flow_area": 1e-4}
+    rc1 = RibbedChannel("RC1", "A", "B", eD=0.0625, pe=8.0,
+                        heat_perimeter=0.01, **kw)
+    rc1.r_in = 0.1  # 旋转参数为动态属性，构造后设置
+    rc1.r_out = 0.3
+    net.add_component(rc1)
+    net.add_component(RibbedChannel("RC2", "B", "C", **kw))
+    net.add_component(RibbedChannel("RC3", "A", "C", **kw))
+    net.add_component(Pipe("P1", "A", "B", length=3.0, diameter=0.02))
+
+    window._property.show_component("RC1")
+    wall = window._property._param_editors["wall_temperature"][0]
+    wall.setText("950")  # 未点“应用修改”
+    monkeypatch.setattr(
+        "flowturbine.gui.widgets.property_panel.QMessageBox.question",
+        staticmethod(
+            lambda *a, **k: QMessageBox.StandardButton.Yes))
+    window._property._copy_params_to_same_type()
+
+    for cid in ("RC2", "RC3"):
+        comp = net.components[cid]
+        assert comp.wall_temperature == pytest.approx(950.0)
+        assert comp.eD == pytest.approx(0.0625)
+        assert comp.pe == pytest.approx(8.0)
+        assert comp.heat_perimeter == pytest.approx(0.01)
+        assert comp._heat_perimeter_explicit is True  # 显式标记随参数复制
+        assert comp.r_in == pytest.approx(0.1)
+        assert comp.r_out == pytest.approx(0.3)
+    assert net.components["RC2"].upstream == "B"  # 连接保持不变
+    assert net.components["RC2"].downstream == "C"
+    assert net.components["RC3"].upstream == "A"
+    assert net.components["RC3"].downstream == "C"
+    assert net.components["P1"].length == pytest.approx(3.0)  # 异类不受影响
+    assert window._property.has_pending_changes() is False
+    assert window._property._comp.component_id == "RC1"
+
+
+def test_copy_params_cancel_keeps_targets(window, monkeypatch):
+    """确认对话框选“否”：目标元件参数保持不变。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    from flowturbine.core.components import RibbedChannel
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    kw = {"length": 0.2, "hydraulic_diameter": 0.01, "flow_area": 1e-4}
+    net.add_component(RibbedChannel("RC1", "A", "B", eD=0.0625, **kw))
+    net.add_component(RibbedChannel("RC2", "A", "B", **kw))
+    window._property.show_component("RC1")
+    monkeypatch.setattr(
+        "flowturbine.gui.widgets.property_panel.QMessageBox.question",
+        staticmethod(
+            lambda *a, **k: QMessageBox.StandardButton.No))
+    window._property._copy_params_to_same_type()
+    assert net.components["RC2"].eD == pytest.approx(0.05)  # 仍为默认值
+
+
+def test_copy_params_no_other_same_type(window, monkeypatch):
+    """没有其他同类元件：弹窗提示且不修改任何对象。"""
+    from flowturbine.core.components import Pipe
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=3.0, diameter=0.02))
+    window._property.show_component("P1")
+    shown = []
+    monkeypatch.setattr(
+        "flowturbine.gui.widgets.property_panel.QMessageBox.information",
+        lambda *a, **k: shown.append(True))
+    window._property._copy_params_to_same_type()
+    assert shown
+    assert net.components["P1"].length == pytest.approx(3.0)
+
+
 def test_spinbox_wheel_disabled(window):
     """微调框禁用滚轮：滚动浏览面板不误改参数。"""
     window._action_add_component("Pipe")

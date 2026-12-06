@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -390,11 +391,19 @@ class PropertyPanel(QWidget):
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
         btn.clicked.connect(self._apply_component)
+        btn_copy = QPushButton("参数复制到同类元件")
+        btn_copy.setToolTip(
+            "将本元件的全部参数（不含 ID 与上下游连接）覆盖应用到\n"
+            "所有同类型元件；自动估算值（如 fd）不会被复制成硬编码。")
+        btn_copy.clicked.connect(self._copy_params_to_same_type)
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(btn)
+        btn_row.addWidget(btn_copy)
         self._layout.addWidget(box)
         self._layout.addWidget(rot_box)
         self._layout.addWidget(rot_note)
         self._layout.addWidget(note)
-        self._layout.addWidget(btn)
+        self._layout.addLayout(btn_row)
         self._add_stretch()
         editors = [self._edit_comp_id, self._edit_up, self._edit_down,
                    self._edit_r_in, self._edit_r_out, self._edit_cor]
@@ -445,6 +454,65 @@ class PropertyPanel(QWidget):
         self._doc.mark_dirty()
         self.show_component(new)
         return True
+
+    def _copy_params_to_same_type(self) -> None:
+        """将当前元件的全部参数覆盖应用到所有同类型元件。
+
+        复制构造参数、旋转参数与“显式给定”标记；元件 ID 与上下游
+        连接保持不变。自动估算值（fd/heat_perimeter）未显式给定时
+        不复制硬编码，目标元件按各自几何重新估算。
+        """
+        # 面板里有未应用的输入先提交：保证复制的是当前所见
+        if not self.apply_pending():
+            return
+        net = self._doc.network
+        src = self._comp
+        cls = self._cls
+        targets = [c for c in net.components.values()
+                   if type(c) is cls and c.component_id != src.component_id]
+        if not targets:
+            QMessageBox.information(
+                self, "参数复制", f"没有其他 {cls.__name__} 元件可接收参数。")
+            return
+        aliases = _PARAM_ALIASES.get(cls.__name__, {})
+        params: dict = {}
+        for name, _default, _annotation in _param_specs(cls):
+            attr = aliases.get(name, name)
+            if hasattr(src, attr):
+                params[name] = getattr(src, attr)
+        rotation = {k: getattr(src, k) for k in
+                    ("r_in", "r_out", "coriolis_k")
+                    if getattr(src, k, None) is not None}
+        explicit = {}
+        for name, flag in _AUTO_OPTIONAL.items():
+            if name in params and hasattr(src, flag):
+                explicit[name] = bool(getattr(src, flag))
+                if not explicit[name]:
+                    params[name] = None  # 自动值不复制成硬编码
+        ret = QMessageBox.question(
+            self, "参数复制",
+            f"将 {src.component_id} 的全部参数应用到其余 {len(targets)} 个"
+            f"{cls.__name__} 元件？\n（元件 ID 与上下游连接保持不变）",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        rebuilt: dict = {}
+        try:
+            for t in targets:
+                new_t = cls(t.component_id, t.upstream, t.downstream, **params)
+                for key, value in rotation.items():
+                    setattr(new_t, key, value)
+                for name, is_explicit in explicit.items():
+                    flag = _AUTO_OPTIONAL.get(name)
+                    if flag and hasattr(new_t, flag):
+                        setattr(new_t, flag, is_explicit)
+                rebuilt[t.component_id] = new_t
+        except (TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "参数复制失败", str(exc))
+            return
+        net.components.update(rebuilt)  # 覆盖已有键：顺序与节点注册不变
+        self._doc.mark_dirty()
+        self.show_component(src.component_id)
 
     # ------------------------------------------------------------ 工质
 
