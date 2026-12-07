@@ -126,7 +126,7 @@ class TestAdiabaticReference:
         res = SteadySolver(net, fluid).solve()
         aero = compute_aero(net, res, fluid,
                             node_temperatures={n: 293.15 for n in net.nodes})
-        for cid, c in aero["components"].items():
+        for c in aero["components"].values():
             assert c["T0_in"] == pytest.approx(800.0, rel=1e-9)
             assert c["T0_out"] == pytest.approx(800.0, rel=1e-9)
 

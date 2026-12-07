@@ -6,8 +6,14 @@
 - 冲击孔（impingement holes）：内腔 -> 内腔，两端均接内部节点；
 - 尾缘劈缝（trailing edge slot）：以等效喉部面积建模。
 
-孔口方程（不可压）：Q = Cd·A·sqrt(2·Δp/ρ)，Cd 为综合流量系数
+孔口方程（不可压液体）：Q = Cd·A·sqrt(2·Δp/ρ)，Cd 为综合流量系数
 （气膜孔典型 0.6~0.8，含倾角/入口圆角/压比影响）。
+
+气体采用 Flowmaster "Cd Discrete Loss" 语义（经用户确认以 Flowmaster
+定义为准）：mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1))，
+驱动 = 节点静压差 + 孔口动压头 ρ(Q/A)²/2（射流出口动压全额回收，
+arm2 静压 = 下游节点静压），见 solver/steady.py::_orifice_mass_flow。
+同 Cd 下气体流量比"静压→静压"教科书口径偏大，属两软件口径差异。
 """
 
 import math

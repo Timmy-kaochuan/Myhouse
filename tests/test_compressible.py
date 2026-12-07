@@ -105,7 +105,11 @@ class TestChoking:
         assert m1 > 0
 
     def test_orifice_subcritical_formula(self, air: Fluid) -> None:
-        """亚临界孔板与教科书公式对照（T1≈T0 近似，容差 3%）。"""
+        """亚临界孔板与 Flowmaster 语义公式对照（独立定点迭代实现）。
+
+        FM 口径：mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1))，
+        P_t1 = 节点静压 + 孔口动压头 ρ(Q/A)²/2，T_t1 = 总温。
+        """
         area = 2.0e-4
         d = math.sqrt(4.0 * area / math.pi)
         net = Network()
@@ -113,13 +117,24 @@ class TestChoking:
         net.add_node("out", pressure=4.2e5)  # ratio 0.7 亚临界
         net.add_component(Orifice("J1", "in", "out", diameter=d, Cd=0.78))
         res = SteadySolver(net, air).solve()
-        g, r = air.gamma, air.gas_constant
-        ratio, p1, cd = 0.7, 6.0e5, 0.78
-        x = ratio ** (2.0 / g) - ratio ** ((g + 1.0) / g)
-        m_ref = cd * area * p1 * math.sqrt(
-            2.0 * g / (r * air.temperature * (g - 1.0)) * x)
+        g, r_gas, t0 = air.gamma, air.gas_constant, air.temperature
+        cd, p1, p2 = 0.78, 6.0e5, 4.2e5
+        rho1 = p1 / (r_gas * t0)
+        m = 0.0
+        for _ in range(200):
+            v = m / (rho1 * area)
+            p1_eff = p1 + 0.5 * rho1 * v * v
+            ratio = p2 / p1_eff
+            x = ratio ** (2.0 / g) - ratio ** ((g + 1.0) / g)
+            m_new = cd * area * p1_eff * math.sqrt(
+                2.0 * g / (r_gas * t0 * (g - 1.0)) * x)
+            if m and abs(m_new - m) <= 1e-12 * m_new:
+                m = m_new
+                break
+            m = 0.5 * m + 0.5 * m_new if m else m_new
+            rho1 = p1_eff / (r_gas * t0)
         assert res["components"]["J1"]["mass_flow"] == \
-            pytest.approx(m_ref, rel=3e-2)
+            pytest.approx(m, rel=1e-3)
 
 
 class TestDensityScaling:

@@ -212,8 +212,11 @@ def test_film_hole_exhaust_leaves_network():
     m2 = res.hydraulic["components"]["FH1"]["mass_flow"]
     assert m1 == pytest.approx(m2, rel=1e-8)
     assert res.components["FH1"]["mass_flow"] < res.components["RC1"]["mass_flow"]
+    # 密度口径伪影：RC1 按进口温、FH1 按加热后温评估 mass_flow，
+    # 质量守恒由 hydraulic 层 m1==m2 严格保证；FM 孔口语义下孔板
+    # 通流能力增大、腔压下降，该伪影差扩大到 ~31%。
     assert res.components["FH1"]["mass_flow"] == pytest.approx(
-        res.components["RC1"]["mass_flow"], rel=0.3)
+        res.components["RC1"]["mass_flow"], rel=0.45)
 
 
 def test_exhaust_boundary_shows_discharge_temperature():

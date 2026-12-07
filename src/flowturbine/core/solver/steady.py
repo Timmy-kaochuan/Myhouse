@@ -385,10 +385,16 @@ class SteadySolver:
 
     def _orifice_mass_flow(self, comp, p_up: float, p_dn: float,
                            fluid) -> float:
-        """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）。
+        """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）——Flowmaster 语义。
 
-        理想气体通过节流孔：亚临界用等熵膨胀公式，p2/p1 低于临界压比
-        时流量饱和（壅塞）。进口静温 T1 = T0 − v1²/2cp 定点迭代。
+        按 Flowmaster "Cd Discrete Loss" 理论（文档 Eq2-4）：
+          mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1·Z))
+          P_t1    = arm1 总压 = 节点静压 + 孔口动压头 ρ(Q/A)²/2（+旋转增压）
+          P_stat2 = arm2 静压 = 下游节点静压
+          T_t1    = arm1 总温
+        即驱动压差 = 节点静压差 + 孔口动压头（射流出口动压全额回收）。
+        与行业标准"静压→静压"口径相比同 Cd 流量偏大；采用该口径以与
+        Flowmaster 对标一致（经三轮对标验证：总压→arm2 静压结构成立）。
         """
         gamma = fluid.gamma
         r_gas = fluid.gas_constant
@@ -399,30 +405,57 @@ class SteadySolver:
             raise ValueError(
                 f"孔板 {comp.component_id} 出现非正压力，可压缩模式要求"
                 "节点静压为正（请检查边界条件）")
-        ratio = p2 / p1
         crit = (2.0 / (gamma + 1.0)) ** (gamma / (gamma - 1.0))
-        mdot = 0.0
-        t1 = self._t0_ref
-        for _ in range(3):
-            rho1 = p1 / (r_gas * t1)
-            dp_rot = self._rotation_head(comp, rho1)
-            p1_eff = p1 + dp_rot
-            v1 = abs(mdot) / (rho1 * comp.area) if mdot else 0.0
-            t1 = max(self._t0_ref - v1 * v1 / (2.0 * fluid.cp), 30.0)
+        t0 = self._t0_ref
+        rho1 = p1 / (r_gas * t0)
+
+        def _fm_flow(p1_eff: float) -> float:
+            """Flowmaster Eq2-3：arm1 总压 → arm2 静压 的孔口流量。"""
             if p2 / p1_eff <= crit:
-                mdot = (comp.Cd * comp.area * p1_eff
-                        * math.sqrt(gamma / r_gas / t1)
+                return (comp.Cd * comp.area * p1_eff
+                        * math.sqrt(gamma / r_gas / t0)
                         * crit ** ((gamma + 1.0) / (2.0 * (gamma - 1.0))))
-                self._choked.add(comp.component_id)
-            else:
-                ratio = p2 / p1_eff
-                x = ratio ** (2.0 / gamma) - ratio ** ((gamma + 1.0) / gamma)
-                mdot = (comp.Cd * comp.area * p1_eff
-                        * math.sqrt(2.0 * gamma / (r_gas * t1 * (gamma - 1.0))
-                                    * x))
-        rho1 = p1 / (r_gas * t1)
-        self._q_local[comp.component_id] = sign * abs(mdot) / rho1
-        return sign * mdot
+            ratio = p2 / p1_eff
+            x = ratio ** (2.0 / gamma) - ratio ** ((gamma + 1.0) / gamma)
+            return (comp.Cd * comp.area * p1_eff
+                    * math.sqrt(2.0 * gamma / (r_gas * t0 * (gamma - 1.0))
+                                * x))
+
+        def _arm1_total(m: float) -> float:
+            """arm1 总压 = 节点静压 + 旋转增压 + 孔口动压头 ρ(Q/A)²/2。"""
+            rho_e, p_e = rho1, p1
+            for _ in range(3):
+                rho_e = p_e / (r_gas * t0)
+                v1 = abs(m) / (rho_e * comp.area) if m else 0.0
+                p_e = (p1 + self._rotation_head(comp, rho_e)
+                       + 0.5 * rho_e * v1 * v1)
+            return p_e
+
+        def _resid(m: float) -> float:
+            return m - _fm_flow(_arm1_total(m))
+
+        # 割线法解 m = _fm_flow(arm1 总压(m))：动压头反馈增益接近 1
+        # （Cd 较大时），普通定点迭代收敛过慢，割线法 ~6 步达 1e-10。
+        m0, f0 = 0.0, _resid(0.0)
+        m1 = _fm_flow(_arm1_total(m0))
+        f1 = _resid(m1)
+        for _ in range(12):
+            if abs(f1) <= 1e-10 * max(abs(m1), 1e-30) or f1 == f0:
+                break
+            m2 = m1 - f1 * (m1 - m0) / (f1 - f0)
+            if not math.isfinite(m2) or m2 <= 0.0:
+                m2 = _fm_flow(_arm1_total(m1))   # 割线越界：回退一步定点
+            m0, f0 = m1, f1
+            m1 = m2
+            f1 = _resid(m1)
+        p1_eff = _arm1_total(m1)
+        if p2 / p1_eff <= crit:
+            self._choked.add(comp.component_id)
+        else:
+            self._choked.discard(comp.component_id)
+        rho1 = p1_eff / (r_gas * t0)
+        self._q_local[comp.component_id] = sign * abs(m1) / rho1
+        return sign * m1
 
     def _comp_mass_flow(self, comp, p_up: float, p_dn: float, fluid) -> float:
         """元件质量流量 [kg/s]（带符号，上游->下游为正）。

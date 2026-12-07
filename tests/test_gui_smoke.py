@@ -275,8 +275,8 @@ def test_gui_shows_final_thermal_coupled_hydraulics(window):
     net.add_node("j")
     net.add_node("a", pressure=1.0e5)
     net.add_node("b", pressure=1.0e5)
-    kw = dict(length=0.2, hydraulic_diameter=0.01, flow_area=1e-4,
-              eD=0.0625, pe=10.0, angle=90.0, aspect=1.0)
+    kw = {"length": 0.2, "hydraulic_diameter": 0.01, "flow_area": 1e-4,
+          "eD": 0.0625, "pe": 10.0, "angle": 90.0, "aspect": 1.0}
     net.add_component(RibbedChannel("R1", "s", "j",
                                     wall_temperature=950.0, **kw))
     net.add_component(Orifice("F1", "j", "a", diameter=0.001,
