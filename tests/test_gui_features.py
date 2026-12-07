@@ -420,6 +420,36 @@ def test_copy_params_no_other_same_type(window, monkeypatch):
 
 # ---------------------------------------- 拖动保留结果 + 结果档案
 
+def test_no_duplicate_apply_buttons(window):
+    """反复切换元件页/概览页不残留旧的“应用修改”按钮。
+
+    元件页按钮行是嵌套布局：面板清理若不递归销毁，每次重建都会
+    多出一组按钮（回归：概览页出现两个“应用修改”）。
+    """
+    from PySide6.QtWidgets import QAbstractButton, QApplication
+
+    from flowturbine.core.components import Pipe
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(Pipe("P1", "A", "B", length=1.0, diameter=0.02))
+
+    def apply_buttons():
+        return [b for b in window._property.findChildren(QAbstractButton)
+                if b.text() == "应用修改"
+                and b.isVisibleTo(window._property)]
+
+    window._property.show_component("P1")
+    window._property.show_component("P1")
+    window._property.show_overview()
+    QApplication.processEvents()
+    assert apply_buttons() == []  # 概览页不残留任何“应用修改”
+    window._property.show_component("P1")
+    QApplication.processEvents()
+    assert len(apply_buttons()) == 1  # 元件页有且只有一组
+
+
 def _solve_simple(window):
     from flowturbine.core.components import Pipe
 

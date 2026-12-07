@@ -153,12 +153,26 @@ class PropertyPanel(QWidget):
     def _clear(self) -> None:
         self._mode = None
         self._pending = False
+        self._param_radios = {}
         while self._layout.count():
-            item = self._layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()          # 立即隐藏，避免延迟删除前叠显
-                w.deleteLater()   # 保持子级，不脱离父级（否则会闪出顶层窗口）
+            self._discard_item(self._layout.takeAt(0))
+
+    def _discard_item(self, item) -> None:
+        """递归销毁布局项。
+
+        嵌套布局（如元件页的按钮行）不递归删除的话，其中的按钮会
+        留在面板上：每次重建都会多出一组“应用修改”，概览页也能看到。
+        """
+        w = item.widget()
+        if w is not None:
+            w.hide()          # 立即隐藏，避免延迟删除前叠显
+            w.deleteLater()   # 保持子级，不脱离父级（否则会闪出顶层窗口）
+            return
+        sub = item.layout()
+        if sub is not None:
+            while sub.count():
+                self._discard_item(sub.takeAt(0))
+            sub.deleteLater()
 
     def _add_stretch(self) -> None:
         self._layout.addStretch(1)
