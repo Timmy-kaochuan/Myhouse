@@ -43,12 +43,17 @@ class ElementThermal:
 
 
 def integrate_element(comp, flow_rate: float, t_in: float, p_eval: float,
-                      fluid_name: str, segments: int = 20) -> ElementThermal:
+                      fluid_name: str, segments: int = 20,
+                      mdot: float | None = None) -> ElementThermal:
     """沿元件流向积分能量方程。
 
     comp 需提供：wall_temperature、correlation_name、heat_geometry()
     -> (长度, 水力直径, 流通面积, 换热周长)，肋化元件另需
     eD/pe/aspect/angle/n_ribbed_walls 属性。
+
+    mdot: 水力层质量流量（守恒值）。给出时各段流速按当地密度
+    v = mdot/(ρ_seg·A) 重估（气体加热段流速沿程增大），能量方程用
+    恒定 mdot；缺省退回体积流量口径（历史行为）。
     """
     length, dh, a_flow, p_heat = comp.heat_geometry()
     tw = getattr(comp, "wall_temperature", None)
@@ -59,10 +64,14 @@ def integrate_element(comp, flow_rate: float, t_in: float, p_eval: float,
     q_total = 0.0
     h_sum = nu_sum = re_sum = 0.0
     extrapolated = False
+    mdot_abs = abs(mdot) if mdot is not None else None
 
     for _ in range(segments):
         f = Fluid(fluid_name, t, p_eval)
-        v = abs(flow_rate) / a_flow
+        if mdot_abs is not None:
+            v = mdot_abs / (f.density * a_flow)
+        else:
+            v = abs(flow_rate) / a_flow
         re = v * dh * f.density / f.viscosity
         if getattr(comp, "correlation_name", "smooth_db") == "smooth_db":
             nu = smooth_db_nusselt(re, f.prandtl)
@@ -83,17 +92,19 @@ def integrate_element(comp, flow_rate: float, t_in: float, p_eval: float,
         if tw is None or flow_rate == 0:
             # 绝热或零流量：温度直通
             continue
-        mdot = f.density * abs(flow_rate)
-        ntu = h * p_heat * dl / (mdot * f.cp)
+        mdot_seg = mdot_abs if mdot_abs is not None \
+            else f.density * abs(flow_rate)
+        ntu = h * p_heat * dl / (mdot_seg * f.cp)
         t_next = tw - (tw - t) * math.exp(-ntu)
-        q_total += mdot * f.cp * (t_next - t)
+        q_total += mdot_seg * f.cp * (t_next - t)
         t = t_next
 
     return ElementThermal(
         component_id=comp.component_id,
         t_in=float(t_in), t_out=float(t), t_bulk=(float(t_in) + float(t)) / 2.0,
         q_watt=q_total, h=h_sum / segments, nu=nu_sum / segments,
-        re=re_sum / segments, mass_flow=Fluid(fluid_name, t_in, p_eval).density
-        * abs(flow_rate),
+        re=re_sum / segments,
+        mass_flow=(mdot_abs if mdot_abs is not None else
+                   Fluid(fluid_name, t_in, p_eval).density * abs(flow_rate)),
         extrapolated=extrapolated,
     )

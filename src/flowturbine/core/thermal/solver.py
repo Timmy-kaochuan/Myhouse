@@ -157,8 +157,9 @@ class ThermalSolver:
                     q_watt=0.0, h=None, nu=None, re=None,
                     mass_flow=self._mass_flow(cid, q, t_in, hyd))
             else:
-                th = integrate_element(comp, q, t_in, p_eval,
-                                       self.fluid_name, self.segments)
+                th = integrate_element(
+                    comp, q, t_in, p_eval, self.fluid_name, self.segments,
+                    mdot=self._mass_flow(cid, q, t_in, hyd))
             thermal[cid] = th
             done.add(cid)
 
@@ -203,7 +204,11 @@ class ThermalSolver:
 
     def _mass_flow(self, comp_id: str, q: float, t: float,
                    hyd: dict | None) -> float:
-        """质量流量：体积流量 × 当地密度。"""
+        """质量流量：优先取水力层结果（严格守恒），缺省按当地密度换算。"""
+        if hyd is not None:
+            mf = hyd["components"].get(comp_id, {}).get("mass_flow")
+            if mf is not None:
+                return abs(mf)
         if q == 0:
             return 0.0
         p = self._comp_pressure(comp_id, hyd)

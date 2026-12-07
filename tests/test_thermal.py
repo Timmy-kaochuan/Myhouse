@@ -148,7 +148,9 @@ def test_series_heating_chain():
     q1 = res.hydraulic["components"]["RC1"]["flow_rate"]
     q2 = res.hydraulic["components"]["RC2"]["flow_rate"]
     assert q2 > q1  # 热端密度低、当地体积流量更大
-    assert c1["mass_flow"] == pytest.approx(c2["mass_flow"], rel=0.3)
+    # 元件级 mass_flow 现取水力层守恒值：串联严格相等
+    assert c1["mass_flow"] == pytest.approx(c2["mass_flow"], rel=1e-8)
+    assert c1["mass_flow"] == pytest.approx(m1, rel=1e-10)
     # mid 节点温度 = RC1 出口
     assert res.node_temperatures["mid"] == pytest.approx(c1["t_out"])
 
@@ -211,12 +213,10 @@ def test_film_hole_exhaust_leaves_network():
     m1 = res.hydraulic["components"]["RC1"]["mass_flow"]
     m2 = res.hydraulic["components"]["FH1"]["mass_flow"]
     assert m1 == pytest.approx(m2, rel=1e-8)
-    assert res.components["FH1"]["mass_flow"] < res.components["RC1"]["mass_flow"]
-    # 密度口径伪影：RC1 按进口温、FH1 按加热后温评估 mass_flow，
-    # 质量守恒由 hydraulic 层 m1==m2 严格保证；FM 孔口语义下孔板
-    # 通流能力增大、腔压下降，该伪影差扩大到 ~31%。
+    # 元件级 mass_flow 现取水力层守恒值：孔板与上游通道严格相等
     assert res.components["FH1"]["mass_flow"] == pytest.approx(
-        res.components["RC1"]["mass_flow"], rel=0.45)
+        res.components["RC1"]["mass_flow"], rel=1e-8)
+    assert res.components["FH1"]["mass_flow"] == pytest.approx(m2, rel=1e-10)
 
 
 def test_exhaust_boundary_shows_discharge_temperature():
