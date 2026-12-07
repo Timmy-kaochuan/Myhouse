@@ -201,10 +201,21 @@ class SteadySolver:
             if not self._total_bc:
                 break
             changed = False
-            rho = self.fluid.density
             for nid, p0 in self._total_bc.items():
                 v = self._boundary_velocity(nid, result)
-                p_new = p0 - 0.5 * rho * v * v
+                # 动压头密度用边界节点当地状态（总温 + 节点总压），
+                # 而非 Fluid 对象自带参考状态——否则冷态参考密度会
+                # 低估高温边界的动压扣减，破坏与元件内部动压的一致性。
+                props = self.network.nodes.get(nid, {})
+                t_node = props.get("total_temperature")
+                if t_node is None:
+                    t_node = self._t0_ref
+                # 气体用当地理想气体密度；液体密度近似不随 p/T 变化
+                if self._is_gas:
+                    rho_node = p0 / (self.fluid.gas_constant * t_node)
+                else:
+                    rho_node = self.fluid.density
+                p_new = p0 - 0.5 * rho_node * v * v
                 if abs(p_new - self._bc_static.get(nid, p0)) > 0.01:
                     changed = True
                 self._bc_static[nid] = p_new

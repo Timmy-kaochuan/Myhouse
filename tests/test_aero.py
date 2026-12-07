@@ -184,10 +184,12 @@ class TestTotalPressureBoundary:
         res_p0 = SteadySolver(net_p0, fluid).solve()
         assert res_p0["converged"]
         assert res_p0["outer_passes"] >= 2  # 动压头至少修正一轮
-        # 由总压边界解反推等效静压边界
+        # 由总压边界解反推等效静压边界（动压密度用边界节点当地状态，
+        # 与求解器 _bc_static 换算口径一致）
         aero = compute_aero(net_p0, res_p0, fluid)
         v_in = aero["components"]["P1"]["v"]
-        p_eq = 5.0e5 - 0.5 * fluid.density * v_in ** 2
+        rho_bc = 5.0e5 / (fluid.gas_constant * fluid.temperature)
+        p_eq = 5.0e5 - 0.5 * rho_bc * v_in ** 2
         net_s, _ = _series_net({"pressure": p_eq})
         res_s = SteadySolver(net_s, fluid).solve()
         q_p0 = res_p0["components"]["P1"]["flow_rate"]
