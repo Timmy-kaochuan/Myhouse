@@ -110,7 +110,7 @@ def test_property_panel_node_edit(window):
     net.add_node("A", pressure=200000)
     window._property.show_node("A")
     window._property._edit_node_id.setText("B")
-    window._property._edit_pressure.setText("250000")
+    window._property._edit_pressure.setText("2.5")  # 界面单位 bar
     window._property._apply_node()
     assert "A" not in net.nodes
     assert net.nodes["B"]["pressure"] == pytest.approx(250000)
@@ -159,12 +159,12 @@ def test_optional_float_roundtrip_keeps_value(window):
     prop.show_component("P1")
     widget, _getter = prop._param_editors["wall_temperature"]
     assert widget.text().strip() == ""  # 初始 None=绝热
-    widget.setText("950")
+    widget.setText("676.85")  # 界面单位 ℃（= 950 K）
     prop._apply_component()
     assert net.components["P1"].wall_temperature == pytest.approx(950.0)
     # 重建表单后必须回填，而不是“数值消失”
     widget2, _ = prop._param_editors["wall_temperature"]
-    assert widget2.text().strip() == "950"
+    assert widget2.text().strip() == "676.85"
     # 不修改直接再应用：不得把已设置的壁温覆盖成 None
     prop._apply_component()
     assert net.components["P1"].wall_temperature == pytest.approx(950.0)
@@ -182,7 +182,7 @@ def test_save_applies_pending_wall_temperature(window, tmp_path):
     prop.show_component("P1")
     assert prop.has_pending_changes() is False
     widget, _getter = prop._param_editors["wall_temperature"]
-    widget.setText("850")
+    widget.setText("576.85")  # 界面单位 ℃（= 850 K）
     assert prop.has_pending_changes() is True
 
     path = tmp_path / "pending_wall.json"
@@ -192,7 +192,7 @@ def test_save_applies_pending_wall_temperature(window, tmp_path):
     assert net.components["P1"].wall_temperature == pytest.approx(850.0)
     assert prop.has_pending_changes() is False
     widget2, _ = prop._param_editors["wall_temperature"]
-    assert widget2.text() == "850"
+    assert widget2.text() == "576.85"
     with path.open(encoding="utf-8") as f:
         data = json.load(f)
     saved = {item["component_id"]: item for item in data["components"]}
@@ -416,7 +416,7 @@ def test_property_edit_preserves_layout(window):
     net.add_node("A", pressure=100000)
     net.nodes["A"]["x"], net.nodes["A"]["y"] = 123.0, 456.0
     window._property.show_node("A")
-    window._property._edit_pressure.setText("150000")
+    window._property._edit_pressure.setText("1.5")  # 界面单位 bar
     window._property._apply_node()
     assert net.nodes["A"]["x"] == pytest.approx(123.0)
     assert net.nodes["A"]["pressure"] == pytest.approx(150000)
@@ -449,8 +449,8 @@ def test_canvas_result_annotations(qapp):
         assert item._result_text.isVisible()
         text = item._result_text.text()
         assert "ṁ" in text and ("kg/s" in text or "g/s" in text) and "Δp" in text
-        assert "K" in canvas._node_items["A"]._temp_text.text()
-        assert "K" in canvas._node_items["B"]._temp_text.text()
+        assert "℃" in canvas._node_items["A"]._temp_text.text()
+        assert "℃" in canvas._node_items["B"]._temp_text.text()
 
         win._doc.dirty = False
         win._action_new()

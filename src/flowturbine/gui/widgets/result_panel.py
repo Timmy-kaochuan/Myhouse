@@ -23,13 +23,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flowturbine.gui.units import k_to_c, pa_to_bar
+
 _REVERSE_FLOW = QBrush(QColor("#DC2626"))  # 倒灌（负流量）提示色
 
-_NODE_HEADERS = ["节点", "静压 [Pa]", "总压 [Pa]", "静温 [K]", "总温 [K]"]
+_NODE_HEADERS = ["节点", "静压 [bar]", "总压 [bar]", "静温 [℃]", "总温 [℃]"]
 _COMP_HEADERS = ["元件", "类型", "流量 [m³/s]", "质量流量 [kg/s]",
-                 "流速 [m/s]", "Ma", "静压降 [Pa]", "离心增压 [Pa]",
-                 "总压降 [Pa]", "静温入 [K]", "静温出 [K]",
-                 "总温入 [K]", "总温出 [K]"]
+                 "流速 [m/s]", "Ma", "静压降 [bar]", "离心增压 [bar]",
+                 "总压降 [bar]", "静温入 [℃]", "静温出 [℃]",
+                 "总温入 [℃]", "总温出 [℃]"]
 
 
 def _fmt(value) -> str:
@@ -151,10 +153,10 @@ class ResultPanel(QWidget):
                 return
             ai = aero.get("nodes", {}).get(oid, {})
             rows = [
-                ("静压 [Pa]", info, False),
-                ("总压 P0 [Pa]", ai.get("P0"), False),
-                ("静温 T [K]", ai.get("T_s"), False),
-                ("总温 T0 [K]", ai.get("T0"), False),
+                ("静压 [bar]", pa_to_bar(info), False),
+                ("总压 P0 [bar]", pa_to_bar(ai.get("P0")), False),
+                ("静温 T [℃]", k_to_c(ai.get("T_s")), False),
+                ("总温 T0 [℃]", k_to_c(ai.get("T0")), False),
             ]
         else:
             info = self._results_data.get("components", {}).get(oid)
@@ -173,13 +175,13 @@ class ResultPanel(QWidget):
                  (info.get("mass_flow") or 0) < 0),
                 ("流速 [m/s]", info.get("velocity"), False),
                 ("马赫数 Ma", ai.get("Ma"), False),
-                ("静压降 [Pa]", info.get("pressure_drop"), False),
-                ("离心增压 [Pa]", info.get("dp_rotation", 0.0), False),
-                ("总压降 [Pa]", ai.get("dp0"), False),
-                ("静温入口 [K]", ai.get("T_in"), False),
-                ("静温出口 [K]", ai.get("T_out"), False),
-                ("总温入口 [K]", ai.get("T0_in"), False),
-                ("总温出口 [K]", ai.get("T0_out"), False),
+                ("静压降 [bar]", pa_to_bar(info.get("pressure_drop")), False),
+                ("离心增压 [bar]", pa_to_bar(info.get("dp_rotation", 0.0)), False),
+                ("总压降 [bar]", pa_to_bar(ai.get("dp0")), False),
+                ("静温入口 [℃]", k_to_c(ai.get("T_in")), False),
+                ("静温出口 [℃]", k_to_c(ai.get("T_out")), False),
+                ("总温入口 [℃]", k_to_c(ai.get("T0_in")), False),
+                ("总温出口 [℃]", k_to_c(ai.get("T0_out")), False),
             ]
 
         self._detail_table.clearSpans()
@@ -249,11 +251,15 @@ class ResultPanel(QWidget):
         aero_n = (self._aero or {}).get("nodes", {})
         for row, (nid, p) in enumerate(node_ps.items()):
             self._node_table.setItem(row, 0, QTableWidgetItem(nid))
-            self._node_table.setItem(row, 1, QTableWidgetItem(_fmt(p)))
+            self._node_table.setItem(row, 1,
+                                     QTableWidgetItem(_fmt(pa_to_bar(p))))
             ai = aero_n.get(nid, {})
-            self._node_table.setItem(row, 2, QTableWidgetItem(_fmt(ai.get("P0"))))
-            self._node_table.setItem(row, 3, QTableWidgetItem(_fmt(ai.get("T_s"))))
-            self._node_table.setItem(row, 4, QTableWidgetItem(_fmt(ai.get("T0"))))
+            self._node_table.setItem(
+                row, 2, QTableWidgetItem(_fmt(pa_to_bar(ai.get("P0")))))
+            self._node_table.setItem(
+                row, 3, QTableWidgetItem(_fmt(k_to_c(ai.get("T_s")))))
+            self._node_table.setItem(
+                row, 4, QTableWidgetItem(_fmt(k_to_c(ai.get("T0")))))
 
         comps = results.get("components", {})
         self._comp_table.setRowCount(len(comps))
@@ -276,15 +282,22 @@ class ResultPanel(QWidget):
             self._comp_table.setItem(row, 3, m_item)
             self._comp_table.setItem(row, 4, QTableWidgetItem(_fmt(info.get("velocity"))))
             self._comp_table.setItem(row, 5, QTableWidgetItem(_fmt(ai.get("Ma"))))
-            self._comp_table.setItem(row, 6,
-                                     QTableWidgetItem(_fmt(info.get("pressure_drop"))))
-            self._comp_table.setItem(row, 7,
-                                     QTableWidgetItem(_fmt(info.get("dp_rotation", 0.0))))
-            self._comp_table.setItem(row, 8, QTableWidgetItem(_fmt(ai.get("dp0"))))
-            self._comp_table.setItem(row, 9, QTableWidgetItem(_fmt(ai.get("T_in"))))
-            self._comp_table.setItem(row, 10, QTableWidgetItem(_fmt(ai.get("T_out"))))
-            self._comp_table.setItem(row, 11, QTableWidgetItem(_fmt(ai.get("T0_in"))))
-            self._comp_table.setItem(row, 12, QTableWidgetItem(_fmt(ai.get("T0_out"))))
+            self._comp_table.setItem(
+                row, 6,
+                QTableWidgetItem(_fmt(pa_to_bar(info.get("pressure_drop")))))
+            self._comp_table.setItem(
+                row, 7,
+                QTableWidgetItem(_fmt(pa_to_bar(info.get("dp_rotation", 0.0)))))
+            self._comp_table.setItem(
+                row, 8, QTableWidgetItem(_fmt(pa_to_bar(ai.get("dp0")))))
+            self._comp_table.setItem(
+                row, 9, QTableWidgetItem(_fmt(k_to_c(ai.get("T_in")))))
+            self._comp_table.setItem(
+                row, 10, QTableWidgetItem(_fmt(k_to_c(ai.get("T_out")))))
+            self._comp_table.setItem(
+                row, 11, QTableWidgetItem(_fmt(k_to_c(ai.get("T0_in")))))
+            self._comp_table.setItem(
+                row, 12, QTableWidgetItem(_fmt(k_to_c(ai.get("T0_out")))))
         # 重新求解后详情页同步刷新（保持当前选中对象）
         self._render_detail()
 

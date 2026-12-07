@@ -302,7 +302,7 @@ def test_copy_params_to_same_type(window, monkeypatch):
 
     window._property.show_component("RC1")
     wall = window._property._param_editors["wall_temperature"][0]
-    wall.setText("950")  # 未点“应用修改”
+    wall.setText("676.85")  # 界面单位 ℃（= 950 K），未点“应用修改”
     for radio in window._property._param_radios.values():  # 默认全不选
         radio.setChecked(True)
     monkeypatch.setattr(
@@ -375,7 +375,7 @@ def test_copy_selected_params_only(window, monkeypatch):
     # 只复制 wall_temperature 与 r_out
     for name, radio in radios.items():
         radio.setChecked(name in ("wall_temperature", "r_out"))
-    prop._param_editors["wall_temperature"][0].setText("950")
+    prop._param_editors["wall_temperature"][0].setText("676.85")  # = 950 K
     monkeypatch.setattr(
         "flowturbine.gui.widgets.property_panel.QMessageBox.question",
         staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
@@ -448,6 +448,41 @@ def test_no_duplicate_apply_buttons(window):
     window._property.show_component("P1")
     QApplication.processEvents()
     assert len(apply_buttons()) == 1  # 元件页有且只有一组
+
+
+def test_ui_units_bar_and_celsius(window):
+    """界面单位换算回归：输入/显示用 bar 与 ℃，存储仍是 Pa 与 K。"""
+    from flowturbine.gui.widgets.topology_canvas import (
+        _node_tooltip,
+    )
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.nodes["A"]["total_temperature"] = 800.0
+    window._property.show_node("A")
+    assert window._property._edit_pressure.text() == "3"      # 3 bar
+    assert window._property._edit_t0.text() == "526.85"       # 526.85 ℃
+    window._property._edit_pressure.setText("4")
+    window._property._edit_t0.setText("100")
+    window._property._apply_node()
+    assert net.nodes["A"]["pressure"] == pytest.approx(4e5)
+    assert net.nodes["A"]["total_temperature"] == pytest.approx(373.15)
+
+    # 工质温度同样以 ℃ 输入
+    window._property.show_fluid()
+    assert window._property._edit_fluid_temp.text() == "20"  # 293.15 K
+    window._property._edit_fluid_temp.setText("60")
+    window._property._apply_fluid()
+    assert window._doc.fluid.temperature == pytest.approx(333.15)
+
+    # 结果表与画布标注使用工程单位
+    headers = [window._results._node_table.horizontalHeaderItem(i).text()
+               for i in range(5)]
+    assert headers == ["节点", "静压 [bar]", "总压 [bar]",
+                       "静温 [℃]", "总温 [℃]"]
+    tip = _node_tooltip("A", net.nodes["A"])
+    assert "静压边界: 4 bar" in tip
+    assert "总温边界: 100 ℃" in tip
 
 
 def _solve_simple(window):

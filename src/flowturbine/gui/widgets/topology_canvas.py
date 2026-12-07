@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
 )
 
+from flowturbine.gui.units import k_to_c, pa_to_bar
 from flowturbine.io.project_io import _PARAM_ALIASES
 
 _RADIUS = 10    # 节点半径 [px]
@@ -73,11 +74,11 @@ _EDGE = QColor("#263238")
 def _node_tooltip(node_id: str, props: dict) -> str:
     lines = [f"节点 {node_id}"]
     if props.get("pressure") is not None:
-        lines.append(f"静压边界: {props['pressure']:.4g} Pa")
+        lines.append(f"静压边界: {pa_to_bar(props['pressure']):.4g} bar")
     if props.get("total_pressure") is not None:
-        lines.append(f"总压边界: {props['total_pressure']:.4g} Pa")
+        lines.append(f"总压边界: {pa_to_bar(props['total_pressure']):.4g} bar")
     if props.get("total_temperature") is not None:
-        lines.append(f"总温边界: {props['total_temperature']:.4g} K")
+        lines.append(f"总温边界: {k_to_c(props['total_temperature']):.4g} ℃")
     if props.get("inflow") is not None:
         lines.append(f"外部注入: {props['inflow']:.4g} m³/s")
     return "\n".join(lines)
@@ -90,8 +91,12 @@ def _comp_tooltip(comp) -> str:
     aliases = _PARAM_ALIASES.get(cls.__name__, {})
     for pname in inspect_params(cls):
         value = getattr(comp, aliases.get(pname, pname), "?")
-        lines.append(f"{pname} = {value:g}" if isinstance(value, (int, float))
-                     else f"{pname} = {value}")
+        if pname == "wall_temperature" and isinstance(value, (int, float)):
+            lines.append(f"{pname} = {k_to_c(value):g} ℃")  # 存储 K，显示 ℃
+        else:
+            lines.append(f"{pname} = {value:g}"
+                         if isinstance(value, (int, float))
+                         else f"{pname} = {value}")
     return "\n".join(lines)
 
 
@@ -155,9 +160,9 @@ class NodeItem(QGraphicsEllipseItem):
             return
         lines = []
         if t0 is not None:
-            lines.append(f"T0 {t0:.5g} K")
+            lines.append(f"T0 {k_to_c(t0):.5g} ℃")
         if t_s is not None and (t0 is None or abs(t0 - t_s) > 0.5):
-            lines.append(f"T {t_s:.4g} K")
+            lines.append(f"T {k_to_c(t_s):.4g} ℃")
         if not lines:
             lines.append(f"T {t_s:.4g} K")
         self._temp_text.setText("\n".join(lines))
@@ -242,8 +247,7 @@ class ComponentItem(QGraphicsItem):
                          else f"ṁ {m * 1e3:.3g} g/s")
         if pressure_drop is not None:
             dp = abs(pressure_drop)
-            parts.append(f"Δp {dp / 1e3:.3g} kPa" if dp >= 1e3
-                         else f"Δp {dp:.3g} Pa")
+            parts.append(f"Δp {pa_to_bar(dp):.3g} bar")
         if self._reverse_flow:
             parts.append("倒灌")
         self._result_text.setText("  ".join(parts))
@@ -520,10 +524,10 @@ class TopologyCanvas(QGraphicsView):
         """求解结果上图：元件下方标注 ṁ/Δp，节点下方标注 T0/T。
 
         results 为 SteadySolver.solve() 返回值；node_temperatures 为
-        节点静温 [K]（无则不标注温度）；density [kg/m³] 用于把体积
-        流量换算为质量流量；aero 为 compute_aero 输出（节点 T0）。
-        results=None 清除标注（与结果面板同生命周期：新建/打开工程
-        时由主窗口调用）。
+        节点静温 [K]（无则不标注温度，界面标注换算为 ℃）；density
+        [kg/m³] 用于把体积流量换算为质量流量；aero 为 compute_aero
+        输出（节点 T0）。results=None 清除标注（与结果面板同生命周
+        期：新建/打开工程时由主窗口调用）。
         """
         self._result_payload = (results, node_temperatures, density, aero)
         self._apply_results()

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from flowturbine.core.fluid import Fluid
+from flowturbine.gui.units import bar_to_pa, c_to_k, k_to_c, pa_to_bar
 from flowturbine.io.project_io import _AUTO_OPTIONAL, _PARAM_ALIASES
 
 _SKIP = {"self", "component_id", "upstream", "downstream"}
@@ -38,7 +39,7 @@ _UNITS = {
     "rated_head": "m", "speed": "0~1", "efficiency": "0~1",
     "rc": "×D", "angle": "°", "K": "-", "Cd": "-", "count": "个",
     "hydraulic_diameter": "m", "flow_area": "m²", "eD": "-", "pe": "-",
-    "aspect": "-", "n_ribbed_walls": "个", "wall_temperature": "K",
+    "aspect": "-", "n_ribbed_walls": "个", "wall_temperature": "℃",
     "heat_perimeter": "m", "correlation": "-",
 }
 
@@ -227,7 +228,7 @@ class PropertyPanel(QWidget):
         box = QGroupBox("工程概览")
         form = QFormLayout(box)
         form.addRow("工质：", QLabel(f"{self._doc.fluid.name}"
-                                     f" @ {self._doc.fluid.temperature:.2f} K"))
+                                     f" @ {k_to_c(self._doc.fluid.temperature):.2f} ℃"))
         form.addRow("节点数：", QLabel(str(len(self._doc.network.nodes))))
         form.addRow("元件数：", QLabel(str(len(self._doc.network.components))))
         hint = QLabel("在左侧树中选择节点或元件以编辑属性；\n"
@@ -262,18 +263,18 @@ class PropertyPanel(QWidget):
         self._edit_pressure = QLineEdit()
         self._edit_pressure.setPlaceholderText("留空 = 内部节点")
         if props.get("pressure") is not None:
-            self._edit_pressure.setText(f"{props['pressure']:.6g}")
-        form.addRow("静压边界 [Pa]", self._edit_pressure)
+            self._edit_pressure.setText(f"{pa_to_bar(props['pressure']):.6g}")
+        form.addRow("静压边界 [bar]", self._edit_pressure)
         self._edit_p0 = QLineEdit()
         self._edit_p0.setPlaceholderText("留空 = 不指定")
         if props.get("total_pressure") is not None:
-            self._edit_p0.setText(f"{props['total_pressure']:.6g}")
-        form.addRow("总压边界 [Pa]", self._edit_p0)
+            self._edit_p0.setText(f"{pa_to_bar(props['total_pressure']):.6g}")
+        form.addRow("总压边界 [bar]", self._edit_p0)
         self._edit_t0 = QLineEdit()
         self._edit_t0.setPlaceholderText("留空 = 不指定")
         if props.get("total_temperature") is not None:
-            self._edit_t0.setText(f"{props['total_temperature']:.6g}")
-        form.addRow("总温边界 [K]", self._edit_t0)
+            self._edit_t0.setText(f"{k_to_c(props['total_temperature']):.6g}")
+        form.addRow("总温边界 [℃]", self._edit_t0)
         self._edit_inflow = QLineEdit()
         self._edit_inflow.setPlaceholderText("留空 = 无外部注入")
         if props.get("inflow") is not None:
@@ -315,11 +316,11 @@ class PropertyPanel(QWidget):
                                     "total_pressure", "total_temperature")}
         try:
             if text := self._edit_pressure.text().strip():
-                props["pressure"] = float(text)
+                props["pressure"] = bar_to_pa(float(text))
             if text := self._edit_p0.text().strip():
-                props["total_pressure"] = float(text)
+                props["total_pressure"] = bar_to_pa(float(text))
             if text := self._edit_t0.text().strip():
-                props["total_temperature"] = float(text)
+                props["total_temperature"] = c_to_k(float(text))
             if text := self._edit_inflow.text().strip():
                 props["inflow"] = float(text)
         except ValueError:
@@ -379,6 +380,8 @@ class PropertyPanel(QWidget):
                         comp, explicit_attr, False):
                     widget.setPlaceholderText(
                         f"留空 = 自动（当前 {float(current):.6g}）")
+                elif name == "wall_temperature":  # 界面用 ℃，存储为 K
+                    widget.setText(f"{k_to_c(float(current)):.6g}")
                 else:
                     widget.setText(f"{float(current):.6g}")
             unit = _UNITS.get(name)
@@ -473,7 +476,10 @@ class PropertyPanel(QWidget):
         params: dict = {}
         try:
             for name, (_w, getter) in self._param_editors.items():
-                params[name] = getter()
+                value = getter()
+                if name == "wall_temperature" and value is not None:
+                    value = c_to_k(value)  # 界面 ℃ -> 存储 K
+                params[name] = value
         except ValueError:
             QMessageBox.warning(self, "无效", "数值参数格式错误")
             return False
@@ -596,8 +602,8 @@ class PropertyPanel(QWidget):
             self._edit_fluid_name.addItem(fluid.name)
         self._edit_fluid_name.setCurrentText(fluid.name)
         form.addRow("工质", self._edit_fluid_name)
-        self._edit_fluid_temp = QLineEdit(f"{fluid.temperature:.4g}")
-        form.addRow("温度 [K]", self._edit_fluid_temp)
+        self._edit_fluid_temp = QLineEdit(f"{k_to_c(fluid.temperature):.4g}")
+        form.addRow("温度 [℃]", self._edit_fluid_temp)
         rpm = getattr(self._doc.network, "rpm", 0.0)
         self._edit_rpm = QLineEdit(f"{rpm:.6g}")
         self._edit_rpm.setPlaceholderText("0 = 静止（不启用旋转效应）")
@@ -618,7 +624,7 @@ class PropertyPanel(QWidget):
     def _apply_fluid(self) -> bool:
         name = self._edit_fluid_name.currentText().strip()
         try:
-            temperature = float(self._edit_fluid_temp.text())
+            temperature = c_to_k(float(self._edit_fluid_temp.text()))
             rpm = float(self._edit_rpm.text().strip() or 0.0)
         except ValueError:
             QMessageBox.warning(self, "无效", "温度/转速须为数字")
