@@ -24,3 +24,4 @@ htmlcov/
 *.ftproj.bak
 output/
 venv312/
+.uploads/
