@@ -183,58 +183,26 @@ class SteadySolver:
             raise ValueError("至少需要一个压力边界节点或带外部注入(inflow)的节点")
         self._check_topology(unknown)
 
-        # 总压边界节点（total_pressure，无静压）：动压头取决于流速，而
-        # 流速由解决定 -> 外层松弛：本轮以当前静压估计求解，再用相邻
-        # 元件端点流速把 P0 换算成新静压，直至变化 < 0.01 Pa
+        # 总压边界节点（total_pressure，无静压）：容器内流速趋零，
+        # 静压 = 总压原值，直达元件方程。管口动压头属于元件方程内部
+        # 的 arm1_total 项（FM 口径自反馈），在此自洽闭环——不得再做
+        # 外层动压扣减：历史上此处的 p_s = P0 − ½ρv² 外层松弛与元件
+        # 内动压反馈双重计入，首轮正常解之后静压被压低 ½ρv²，一旦低
+        # 于下游静压（FM 口径动压头可远大于净压差），元件按静压差误判
+        # 倒灌，动压头从"自抵消"变"双侧叠加"（驱动 = 净压差 + 2×动压），
+        # 形成 2Cd²>1 的正反馈、发散锁进倒灌伪不动点（flowmaster_test4
+        # 案例：−38.8 g/s、v=167 m/s、converged 误报）。FM 报告亦实证
+        # 边界节点静压 = 设定值原值、无动压扣减。
         self._total_bc = {
             n: float(props["total_pressure"])
             for n, props in self.network.nodes.items()
             if props.get("pressure") is None
             and props.get("total_pressure") is not None}
-        # 首轮静压估计 = 总压（设边界流速趋零）；随后逐轮用动压头修正
         self._bc_static = dict(self._total_bc)
-        result = None
-        passes = 1
-        for passes in range(1, 6):
-            result = self._solve_once(known, unknown, idx, known_set,
-                                      inflow, fluid_map)
-            if not self._total_bc:
-                break
-            changed = False
-            for nid, p0 in self._total_bc.items():
-                v = self._boundary_velocity(nid, result)
-                # 动压头密度用边界节点当地状态（总温 + 节点总压），
-                # 而非 Fluid 对象自带参考状态——否则冷态参考密度会
-                # 低估高温边界的动压扣减，破坏与元件内部动压的一致性。
-                props = self.network.nodes.get(nid, {})
-                t_node = props.get("total_temperature")
-                if t_node is None:
-                    t_node = self._t0_ref
-                # 气体用当地理想气体密度；液体密度近似不随 p/T 变化
-                if self._is_gas:
-                    rho_node = p0 / (self.fluid.gas_constant * t_node)
-                else:
-                    rho_node = self.fluid.density
-                p_new = p0 - 0.5 * rho_node * v * v
-                if abs(p_new - self._bc_static.get(nid, p0)) > 0.01:
-                    changed = True
-                self._bc_static[nid] = p_new
-            if not changed:
-                break
-        result["outer_passes"] = passes
+        result = self._solve_once(known, unknown, idx, known_set,
+                                  inflow, fluid_map)
+        result["outer_passes"] = 1
         return result
-
-    def _boundary_velocity(self, nid: str, result: dict) -> float:
-        """总压边界节点处相邻元件端点流速的最大值 [m/s]。"""
-        v_max = 0.0
-        for comp in self.network.components.values():
-            if nid not in (comp.upstream, comp.downstream):
-                continue
-            q = abs(result["components"].get(
-                comp.component_id, {}).get("flow_rate", 0.0))
-            if hasattr(comp, "velocity"):
-                v_max = max(v_max, comp.velocity(q))
-        return v_max
 
     def _solve_once(self, known, unknown, idx, known_set, inflow,
                     fluid_map) -> dict:
@@ -408,6 +376,10 @@ class SteadySolver:
         与行业标准"静压→静压"口径相比同 Cd 流量偏大；采用该口径以与
         Flowmaster 对标一致（经三轮对标验证：总压→arm2 静压结构成立）。
 
+        p1, p2 的节点压力为容器口径：静压边界 = 设定静压；总压边界 =
+        总压原值（容器内流速趋零，静压 = 总压，不做动压扣减——动压头
+        由下方 _arm1_total 在元件方程内自洽计入）。
+
         model = "textbook"：教科书口径，驱动仅取静压差（无动压回收）：
           P_t1 = 节点静压 + 旋转增压，P_stat2 = 下游节点静压。
         p1_eff 与流量无关，闭式一步求解。Cd→1 时收敛到能量守恒上限。
@@ -427,6 +399,10 @@ class SteadySolver:
 
         def _fm_flow(p1_eff: float) -> float:
             """Flowmaster Eq2-3：arm1 总压 → arm2 静压 的孔口流量。"""
+            if p2 >= p1_eff:
+                # 无正驱动（含割线/倒灌支探针越界）：无流。
+                # ψ 公式在 p2/p1_eff > 1 时根号内为负，必须拦截。
+                return 0.0
             if p2 / p1_eff <= crit:
                 return (comp.Cd * comp.area * p1_eff
                         * math.sqrt(gamma / r_gas / t0)
@@ -485,36 +461,122 @@ class SteadySolver:
         self._q_local[comp.component_id] = sign * abs(m1) / rho1
         return sign * m1
 
+    def _tap_solve(self, comp, p_up: float, p_dn: float, fluid,
+                   flow_fn) -> tuple[float, float, float, float]:
+        """总压边界管口动压头 + 密度联合定点，返回 (dyn_u, dyn_d, q, rho)。
+
+        容器内流速趋零、管口加速（倒灌时管口减速进容器亦然），
+        静压 = 总压 − ½ρv²，方向无关（Bernoulli 对 ±v 对称）；dyn 与
+        当地密度必须同环收敛——分开割裂会让 flow_fn 吃错密度。
+
+        求解策略：g(x) = n·½ρ·v(q(ΔP−x))² − x 对湍管/层流均严格单调
+        递减、两端必变号，brentq 全局收敛到唯一根——定点 dyn = f(dyn)
+        的增益 k 在 dyn 过半时 |k|>1，无阻尼定点超调锁负支（孔板外层
+        松弛倒灌发散的同型病）、临界区纯阻尼又收敛极慢，割线线性化在
+        高增益区同样失真，故弃用迭代改求根。密度 ρ 与 x 外层阻尼定点。
+        历史上此换算在 solve() 里做节点级外层松弛（对相邻所有元件
+        统一扣 max|v| 动压），与孔板 FM 口径 arm1 动压自反馈双重计入，
+        诱发倒灌发散伪不动点（flowmaster_test4 案例），已按元件下放；
+        孔板 FM/textbook 口径不经过此换算——FM 的 arm1 动压在
+        _orifice_mass_flow 内自洽，外层再扣即双重计入。
+        """
+        n_side = ((comp.upstream in self._total_bc)
+                  + (comp.downstream in self._total_bc))
+        if n_side == 0:
+            # 纯静压边界：无管口换算，仅保留密度定点语义
+            q = flow_fn(p_up - p_dn, fluid.density)
+            v = comp.velocity(abs(q)) if hasattr(comp, "velocity") else 0.0
+            rho = (self._local_density(0.5 * (p_up + p_dn), v, fluid)
+                   if v > 0.0 else fluid.density)
+            return 0.0, 0.0, q, rho
+
+        def _dyn_of(q_val: float) -> float:
+            v = comp.velocity(abs(q_val)) if hasattr(comp, "velocity") else 0.0
+            if v <= 0.0:
+                return 0.0
+            rho_tap = (self._local_density(p_up, v, fluid) if self._is_gas
+                       else fluid.density)
+            return n_side * 0.5 * rho_tap * v * v
+
+        dp0 = p_up - p_dn
+        if dp0 <= 0.0:
+            # 固有负驱动（下游压力更高，物理倒灌）：按符号直算，
+            # 管口动压维持旧口径不扣——不是动压超调，勿回退锁零
+            q = flow_fn(dp0, fluid.density)
+            return 0.0, 0.0, q, fluid.density
+
+        rho = self._local_density(0.5 * (p_up + p_dn), 0.0, fluid) \
+            if self._is_gas else fluid.density
+        if _dyn_of(flow_fn(dp0, rho)) <= 0.0:
+            # 无流速属性（纯阻尼元件）：无管口动压，一步直达
+            q = flow_fn(dp0, rho)
+            return 0.0, 0.0, q, rho
+
+        # dyn 定点方程 x = f(x)（f = n·½ρ_tap·v²，v 随 x 增大而减小）
+        # 的增益 |f'| 在高马赫/细管区可远大于 1（dyn 过半时定点发散、
+        # 纯阻尼收敛又极慢，割线线性化在高增益区同样失真——曾把
+        # 2e5 Pa 驱动解成 200 Pa，流量虚小 25 倍）；f 严格单调递减
+        # → g(x) = f(x) − x 严格单调递减、g(0) ≥ 0 > g(dp0)，brentq
+        # 全局收敛到唯一根。密度 ρ（flow_fn 用）与 x 外层阻尼定点，
+        # 收敛后与"等效静压边界"解的密度定点逐式一致（p̄ 同式）。
+        x = 0.0
+        for _ in range(8):
+            x = brentq(lambda xx: _dyn_of(flow_fn(dp0 - xx, rho)) - xx,
+                       0.0, dp0, xtol=1e-9, rtol=1e-12)
+            q = flow_fn(dp0 - x, rho)
+            v = comp.velocity(abs(q)) if hasattr(comp, "velocity") else 0.0
+            if not self._is_gas:
+                break
+            rho_new = self._local_density(0.5 * (p_up + p_dn - x), v, fluid)
+            if abs(rho_new - rho) <= 1e-4 * max(rho, 1e-12):
+                rho = rho_new
+                break
+            rho = 0.5 * rho + 0.5 * rho_new
+        # n_side=1：动压只在一侧 → x = dyn_side；n_side=2：两侧同 dyn → x = 2·dyn
+        dyn_u = x / n_side if comp.upstream in self._total_bc else 0.0
+        dyn_d = x / n_side if comp.downstream in self._total_bc else 0.0
+        return dyn_u, dyn_d, q, rho
+
     def _comp_mass_flow(self, comp, p_up: float, p_dn: float, fluid) -> float:
         """元件质量流量 [kg/s]（带符号，上游->下游为正）。
 
         液体：ρ_ref·Q(dp)。气体（孔板以外）：所有压降公式对密度线性，
         用当地密度代理定点迭代 2-5 轮——压降用当地 ρ 重估、当地流速
         算动温、理想气体更新密度，收敛即为准一维可压缩解。
+        总压边界节点的管口静压换算（−½ρv²）由 _tap_solve 用本元件
+        流量自洽完成；静压边界与孔板元件不换算（见 _tap_solve）。
+        静压-静压路径与历史版本逐位一致（多解分支网络的落点依赖
+        迭代路径，口径一动解就可能翻支）。
         """
-        dp = p_up - p_dn
+        has_total = (comp.upstream in self._total_bc
+                     or comp.downstream in self._total_bc)
         if not self._is_gas:
             dp = p_up - p_dn
+            if has_total:
+                dyn_u, dyn_d, _, _ = self._tap_solve(
+                    comp, p_up, p_dn, fluid,
+                    lambda d, r: comp.flow_at(d, fluid))
+                dp = p_up - dyn_u - (p_dn - dyn_d)
             if self._omega == 0.0:
                 q = comp.flow_at(dp, fluid)  # 无旋转：精确一步
             else:
-                dp_eff = dp + self._rotation_head(comp, fluid.density)
+                dp_rot = dp + self._rotation_head(comp, fluid.density)
                 k = getattr(comp, "coriolis_k", None)
                 k = 1.0 if k is None else k
                 d_h = getattr(comp, "hydraulic_diameter", None) \
                     or getattr(comp, "diameter", None)
                 # 乘子不适用（孔板 Cd 已综合）或被禁用：一步精确
                 if k == 0 or not d_h or hasattr(comp, "Cd"):
-                    q = comp.flow_at(dp_eff, fluid)
+                    q = comp.flow_at(dp_rot, fluid)
                 else:
                     # M-w 耦合对 M 单调（w 随 M 降、C/w 随 M 增）：求根
                     def g(m: float) -> float:
-                        qm = comp.flow_at(dp_eff / m, fluid)
+                        qm = comp.flow_at(dp_rot / m, fluid)
                         return m - 1.0 - k * self._omega * d_h \
                             / comp.velocity(abs(qm))
 
                     m_sol = brentq(g, 1.0, 1.0e7, xtol=1e-10, rtol=1e-12)
-                    q = comp.flow_at(dp_eff / m_sol, fluid)
+                    q = comp.flow_at(dp_rot / m_sol, fluid)
             self._q_local[comp.component_id] = q  # 变物性 fluid_map 时密度≠参考
             return fluid.density * q
         if _is_orifice_like(comp):
@@ -522,9 +584,18 @@ class SteadySolver:
         p_avg = 0.5 * (p_up + p_dn)
         rho = fluid.density
         q = 0.0
+        pu, pd = p_up, p_dn
+        if has_total:
+            dyn_u, dyn_d, q, rho = self._tap_solve(
+                comp, p_up, p_dn, fluid,
+                lambda d, r: comp.flow_at(d, _DensityFluid(fluid, r)))
+            pu, pd = p_up - dyn_u, p_dn - dyn_d
         if self._omega == 0.0:
+            if has_total:
+                self._q_local[comp.component_id] = q
+                return rho * q
             for _ in range(5):  # 无旋转：密度定点（乘子恒 1，无阻尼需要）
-                q = comp.flow_at(dp, _DensityFluid(fluid, rho))
+                q = comp.flow_at(pu - pd, _DensityFluid(fluid, rho))
                 v = comp.velocity(abs(q)) if hasattr(comp, "velocity") else 0.0
                 rho_new = self._local_density(p_avg, v, fluid)
                 if abs(rho_new - rho) <= 1e-4 * max(rho, 1e-12):
@@ -534,7 +605,7 @@ class SteadySolver:
             self._q_local[comp.component_id] = q
             return rho * q
         for _ in range(8):  # 旋转：科氏乘子 M∝1/w 与流量耦合，阻尼防振荡
-            dp_eff = dp + self._rotation_head(comp, rho)
+            dp_eff = (pu - pd) + self._rotation_head(comp, rho)
             q_new = comp.flow_at(dp_eff / self._coriolis_multiplier(comp, q),
                                  _DensityFluid(fluid, rho))
             if abs(q_new - q) <= 1e-9 + 1e-6 * abs(q_new):

@@ -191,6 +191,128 @@ def test_textbook_counterflow_symmetric():
     assert abs(m) == pytest.approx(1.63836e-3, rel=5e-4)
 
 
+def test_flowmaster_total_to_static_no_backflow():
+    """总压→静压边界（flowmaster_test4 案例）：不得误判倒灌。
+
+    历史缺陷：solve() 的节点级外层动压松弛与孔板 FM 口径 arm1 动压
+    自反馈双重计入，首轮正常解后上游管口静压被压到低于下游静压
+    （FM 口径动压头 847 Pa > 净压差 200 Pa），元件按静压差误判倒灌，
+    动压头变双侧叠加（驱动 = 净压差 + 2×动压），2Cd²>1 正反馈发散
+    锁进倒灌伪不动点（曾输出 −38.8 g/s、v=167 m/s 且 converged 误报）。
+    修复后容器口径直达元件方程，解与静压-静压同参数一致。
+    """
+    fluid = Fluid("Air", 293.15)
+    net = Network()
+    net.add_node("N1", total_pressure=_P0U, total_temperature=_T0)
+    net.add_node("N3", pressure=_P0D)
+    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
+                              model="flowmaster"))
+    res = SteadySolver(net, fluid).solve()
+    assert res["converged"]
+    m = res["components"]["C3"]["mass_flow"]
+    assert m > 0.0  # 正向流动，不倒灌
+    # 与静压-静压同参数解一致（容器口径 = 静压口径）
+    net2 = Network()
+    net2.add_node("N1", pressure=_P0U, total_temperature=_T0)
+    net2.add_node("N3", pressure=_P0D)
+    net2.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
+                               model="flowmaster"))
+    m2 = SteadySolver(net2, fluid).solve()["components"]["C3"]["mass_flow"]
+    assert m == pytest.approx(m2, rel=1e-3)
+
+
+def test_flowmaster_backflow_network_converges():
+    """真倒灌网络（下游总压更高）稳定收敛、负流量与正向对称。
+
+    外层松弛删除后，倒灌支动压头只在本侧（下游）计入一次，不再与
+    节点级扣减叠加成 2×dyn 正反馈——倒灌解稳定存在且与正向解
+    流量对称（同为 200 Pa 驱动的 FM 口径值）。
+    """
+    fluid = Fluid("Air", 293.15)
+    net = Network()
+    net.add_node("N1", pressure=_P0D)               # 上游静压（低压）
+    net.add_node("N3", total_pressure=_P0U,         # 下游总压（高压）
+                 total_temperature=_T0)
+    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
+                              model="flowmaster"))
+    res = SteadySolver(net, fluid).solve()
+    assert res["converged"]
+    m = res["components"]["C3"]["mass_flow"]
+    assert m < 0.0
+    fwd = Network()
+    fwd.add_node("N1", pressure=_P0U, total_temperature=_T0)
+    fwd.add_node("N3", pressure=_P0D)
+    fwd.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
+                              model="flowmaster"))
+    m_fwd = SteadySolver(fwd, fluid).solve()["components"]["C3"]["mass_flow"]
+    assert -m == pytest.approx(m_fwd, rel=1e-3)
+
+
+def test_pipeline_total_bc_tap_consistency():
+    """管道类元件的总压边界：tap 解收敛到联合定点真值。
+
+    _tap_solve 对 g(x) = ½ρ_tap·v² − x 用 brentq 全局求根（dyn 过半
+    的高增益区定点/阻尼/割线均不可靠），内层精确收敛；这里用独立
+    复算的联合定点（dyn 与管内密度同环）验证 tap 解即真值。
+    等效静压边界解仅做宽一致断言：静压路径的密度定点只有 5 轮，
+    M≈0.65 区截断误差 ~1%（两条路径共享同一不动点，仅截断程度不同）。
+    """
+    from scipy.optimize import brentq
+
+    from flowturbine.core.solver.steady import _DensityFluid
+
+    fluid = Fluid("Air", 293.15)
+    net = Network()
+    net.add_node("in", total_pressure=5.0e5, total_temperature=300.0)
+    net.add_node("out", pressure=3.0e5)
+    net.add_component(Pipe("P1", "in", "out", length=1.0, diameter=0.05))
+    res_t = SteadySolver(net, fluid).solve()
+    assert res_t["converged"]
+    c = res_t["components"]["P1"]
+    q_t, v = c["flow_rate"], c["velocity"]
+    assert q_t > 0  # 不倒灌
+
+    # 独立复算联合定点真值。动压密度与 _tap_solve 的 _local_density
+    # 同口径：P0/(R·(T0_ref−v²/2cp))，T0_ref 取单一总温边界值 300 K
+    def rho_tap_of(v_val: float) -> float:
+        t_loc = max(300.0 - v_val ** 2 / (2.0 * fluid.cp), 30.0)
+        return 5.0e5 / (fluid.gas_constant * t_loc)
+
+    pipe = net.components["P1"]
+    dp0 = 5.0e5 - 3.0e5
+    rho = fluid.density
+    q_ref = 0.0
+    for _ in range(100):
+        def f_dyn(xx: float) -> float:
+            q_x = pipe.flow_at(dp0 - xx, _DensityFluid(fluid, rho))
+            v_x = pipe.velocity(abs(q_x))
+            return 0.5 * rho_tap_of(v_x) * v_x * v_x - xx
+
+        x = brentq(f_dyn, 0.0, dp0, xtol=1e-9, rtol=1e-12)
+        q_ref = pipe.flow_at(dp0 - x, _DensityFluid(fluid, rho))
+        v_ref = pipe.velocity(abs(q_ref))
+        p_avg = 0.5 * (5.0e5 + 3.0e5 - x)
+        rho_new = p_avg / (fluid.gas_constant
+                           * max(300.0 - v_ref ** 2 / (2.0 * fluid.cp), 30.0))
+        if abs(rho_new - rho) <= 1e-7 * rho:
+            rho = rho_new
+            break
+        rho = rho_new
+    assert q_t == pytest.approx(q_ref, rel=1e-3)
+
+    # 等效静压边界解（反推动压口径与 _tap_solve 一致）：宽一致，
+    # 容差覆盖静压路径 5 轮密度定点的截断误差
+    dyn = 0.5 * rho_tap_of(v) * v ** 2
+    net2 = Network()
+    net2.add_node("in", pressure=5.0e5 - dyn, total_temperature=300.0)
+    net2.add_node("out", pressure=3.0e5)
+    net2.add_component(Pipe("P1", "in", "out", length=1.0, diameter=0.05))
+    res_s = SteadySolver(net2, fluid).solve()
+    assert res_s["converged"]
+    assert q_t == pytest.approx(res_s["components"]["P1"]["flow_rate"],
+                                rel=2e-2)
+
+
 def test_serialization_model_roundtrip(tmp_path):
     net = Network()
     net.add_node("a", pressure=5e5)
