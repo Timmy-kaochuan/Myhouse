@@ -396,9 +396,10 @@ class SteadySolver:
 
     def _orifice_mass_flow(self, comp, p_up: float, p_dn: float,
                            fluid) -> float:
-        """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）——Flowmaster 语义。
+        """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）。
 
-        按 Flowmaster "Cd Discrete Loss" 理论（文档 Eq2-4）：
+        model = "flowmaster"（默认）：Flowmaster "Cd Discrete Loss" 语义
+        （文档 Eq2-4）：
           mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1·Z))
           P_t1    = arm1 总压 = 节点静压 + 孔口动压头 ρ(Q/A)²/2（+旋转增压）
           P_stat2 = arm2 静压 = 下游节点静压
@@ -406,6 +407,10 @@ class SteadySolver:
         即驱动压差 = 节点静压差 + 孔口动压头（射流出口动压全额回收）。
         与行业标准"静压→静压"口径相比同 Cd 流量偏大；采用该口径以与
         Flowmaster 对标一致（经三轮对标验证：总压→arm2 静压结构成立）。
+
+        model = "textbook"：教科书口径，驱动仅取静压差（无动压回收）：
+          P_t1 = 节点静压 + 旋转增压，P_stat2 = 下游节点静压。
+        p1_eff 与流量无关，闭式一步求解。Cd→1 时收敛到能量守恒上限。
         """
         gamma = fluid.gamma
         r_gas = fluid.gas_constant
@@ -441,6 +446,18 @@ class SteadySolver:
                 p_e = (p1 + self._rotation_head(comp, rho_e)
                        + 0.5 * rho_e * v1 * v1)
             return p_e
+
+        if getattr(comp, "model", "flowmaster") == "textbook":
+            # 教科书口径：无动压反馈，p1_eff 与流量无关 -> 闭式解
+            p1_eff = p1 + self._rotation_head(comp, rho1)
+            m1 = _fm_flow(p1_eff)
+            if p2 / p1_eff <= crit:
+                self._choked.add(comp.component_id)
+            else:
+                self._choked.discard(comp.component_id)
+            rho1 = p1_eff / (r_gas * t0)
+            self._q_local[comp.component_id] = sign * abs(m1) / rho1
+            return sign * m1
 
         def _resid(m: float) -> float:
             return m - _fm_flow(_arm1_total(m))

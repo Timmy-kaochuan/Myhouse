@@ -50,6 +50,12 @@ _REQUIRED_DEFAULTS: dict[str, float] = {
     "d_ref": 0.05, "d_upstream": 0.05, "d_downstream": 0.025,
 }
 
+# 枚举型字符串参数 -> 可选项（属性面板渲染为下拉框）。
+# correlation 不在此列：它是动态注册库（支持自定义组），开放输入。
+_STRING_CHOICES: dict[str, tuple[str, ...]] = {
+    "model": ("flowmaster", "textbook"),
+}
+
 # 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
 _COMMON_FLUIDS = [
     "Air", "Nitrogen", "CarbonDioxide", "Helium", "Argon",
@@ -109,8 +115,17 @@ class _NoWheelComboBox(QComboBox):
         event.ignore()
 
 
-def _make_editor(default: object, annotation: object):
+def _make_editor(default: object, annotation: object,
+                 name: str = ""):
     """按参数类型创建编辑控件，返回 (控件, 取值函数)。"""
+    if name in _STRING_CHOICES:
+        combo = _NoWheelComboBox()
+        for option in _STRING_CHOICES[name]:
+            combo.addItem(option)
+        if default is not inspect.Parameter.empty and default is not None:
+            idx = combo.findText(str(default))
+            combo.setCurrentIndex(max(idx, 0))
+        return combo, combo.currentText
     if annotation is bool:
         box = QCheckBox()
         box.setChecked(bool(default))
@@ -359,12 +374,16 @@ class PropertyPanel(QWidget):
         self._param_radios: dict[str, QRadioButton] = {}
         aliases = _PARAM_ALIASES.get(self._cls.__name__, {})
         for name, default, annotation in _param_specs(self._cls):
-            widget, getter = _make_editor(default, annotation)
+            widget, getter = _make_editor(default, annotation, name)
             if isinstance(widget, QLineEdit) and name in _OPTIONAL_HINTS:
                 widget.setPlaceholderText(_OPTIONAL_HINTS[name])
             current = getattr(comp, aliases.get(name, name), None)
             if isinstance(widget, QCheckBox):
                 widget.setChecked(bool(current))
+            elif isinstance(widget, QComboBox):
+                if current is not None:
+                    idx = widget.findText(str(current))
+                    widget.setCurrentIndex(max(idx, 0))
             elif isinstance(widget, QDoubleSpinBox):
                 if current is not None:
                     widget.setValue(float(current))

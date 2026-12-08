@@ -9,11 +9,21 @@
 孔口方程（不可压液体）：Q = Cd·A·sqrt(2·Δp/ρ)，Cd 为综合流量系数
 （气膜孔典型 0.6~0.8，含倾角/入口圆角/压比影响）。
 
-气体采用 Flowmaster "Cd Discrete Loss" 语义（经用户确认以 Flowmaster
-定义为准）：mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1))，
-驱动 = 节点静压差 + 孔口动压头 ρ(Q/A)²/2（射流出口动压全额回收，
-arm2 静压 = 下游节点静压），见 solver/steady.py::_orifice_mass_flow。
-同 Cd 下气体流量比"静压→静压"教科书口径偏大，属两软件口径差异。
+气体提供两种可压缩口径（model 参数，默认 "flowmaster"）：
+
+- "flowmaster"：Flowmaster "Cd Discrete Loss" 语义（2026-12-08 用户确认
+  保留为默认）。mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1·Z))，
+  驱动 = 节点静压差 + 孔口动压头 ρ(Q/A)²/2（射流出口动压全额回收，
+  arm2 静压 = 下游节点静压），见 solver/steady.py::_orifice_mass_flow。
+  与 FM 三点对标：同 Cd 偏差 -8.0%/+1.8% 内。已知局限（经完整数值验证）：
+  该口径动压正反馈增益 Cd²，闭环放大 1/(1-Cd²)；且 FM 自身同配置重复
+  运行解漂移 ~1.4%（其元件方程与内部喉部 Bernoulli 联立后近乎恒等，
+  解为迭代路径快照，见用户提供的 FM 报告 Sim4/Sim5）。对 FM 交数时
+  请注明口径与 ±8% 非确定性带宽。
+- "textbook"：教科书孔口口径，驱动仅取静压差（无动压回收），
+  mdot = Cd·A·p1·ψ(p2/p1)·sqrt(2/(R·T_t1))，不可压极限即
+  mdot = Cd·A·sqrt(2·ρ·Δp)。能量守恒自洽：Cd→1 时收敛到物理上限
+  A·sqrt(2ρΔp)，适合设计选型与方案对比。
 """
 
 import math
@@ -24,15 +34,21 @@ from flowturbine.core.components.base import Component
 class Orifice(Component):
     """孔板/气膜孔：Cd·A 节流特性。"""
 
+    _MODELS = ("flowmaster", "textbook")
+
     def __init__(self, component_id: str, upstream: str, downstream: str,
                  diameter: float = 0.0005, Cd: float = 0.7,
-                 count: int = 1) -> None:
+                 count: int = 1, model: str = "flowmaster") -> None:
         super().__init__(component_id, upstream, downstream)
         if diameter <= 0 or Cd <= 0 or count < 1:
             raise ValueError("要求 diameter>0, Cd>0, count>=1")
+        if model not in self._MODELS:
+            raise ValueError(
+                f"model 须为 {'/'.join(self._MODELS)}，收到 {model!r}")
         self.diameter = diameter  # 单孔直径 [m]
         self.Cd = Cd              # 综合流量系数 [-]
         self.count = count        # 并联孔数 [-]
+        self.model = model        # 气体口径："flowmaster" | "textbook"
         self.area = count * math.pi * diameter ** 2 / 4  # 总喉部面积 [m^2]
 
     def pressure_drop(self, flow_rate: float, fluid) -> float:
