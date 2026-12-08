@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 import types
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSettings, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -160,6 +160,24 @@ class PropertyPanel(QWidget):
         self._doc = doc
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(4, 4, 4, 4)
+        self._auto_applying = False
+        # 常驻头行：自动应用开关（_clear 只清头行之后的页面内容）。
+        # 状态经 QSettings 持久化，重启后保持。
+        self._auto_chk = QCheckBox("修改后自动应用")
+        self._auto_chk.setToolTip(
+            "勾选后，属性输入完成时（回车/焦点离开/下拉或勾选变化）"
+            "自动生效，无需点击“应用修改”；\n校验失败时不自动应用，"
+            "点击按钮可查看具体错误。设置随应用记忆。")
+        self._auto_chk.setChecked(
+            QSettings("FlowTurbine", "FlowTurbine")
+            .value("property/auto_apply", False, bool))
+        self._auto_chk.toggled.connect(self._on_auto_apply_toggled)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 2)
+        header.addWidget(self._auto_chk)
+        header.addStretch(1)
+        self._layout.addLayout(header)
+        self._fixed_rows = 1  # 头行占的布局项数（_clear 保留）
         # 复制选择圆点的记忆：(元件类型, 参数名) -> 是否勾选
         self._radio_memory: dict[tuple[str, str], bool] = {}
         self.show_overview()
@@ -170,8 +188,9 @@ class PropertyPanel(QWidget):
         self._mode = None
         self._pending = False
         self._param_radios = {}
-        while self._layout.count():
-            self._discard_item(self._layout.takeAt(0))
+        # 保留常驻头行（自动应用开关），只清页面内容
+        while self._layout.count() > self._fixed_rows:
+            self._discard_item(self._layout.takeAt(self._fixed_rows))
 
     def _discard_item(self, item) -> None:
         """递归销毁布局项。
@@ -201,29 +220,74 @@ class PropertyPanel(QWidget):
         必须在 setText/setValue 回填完成后调用，避免把程序化回填误判
         为用户编辑。只有真正改动过，保存/求解前才自动提交，避免重建
         元件并把未变化的结果误判为失效。
+
+        同时把“提交型”信号接到自动应用：QLineEdit/QDoubleSpinBox 用
+        editingFinished（回车/焦点离开——避免输入中途按半截值提交），
+        QComboBox/QCheckBox 的变化本身就是完整值，直接触发。开关关闭
+        时 _schedule_auto_apply 直接返回，无副作用。
         """
         self._mode = mode
         self._pending = False
         for widget in widgets:
             if isinstance(widget, QLineEdit):
                 widget.textChanged.connect(self._mark_pending)
+                widget.editingFinished.connect(self._schedule_auto_apply)
             elif isinstance(widget, QComboBox):
                 widget.currentTextChanged.connect(self._mark_pending)
+                widget.currentTextChanged.connect(self._schedule_auto_apply)
             elif isinstance(widget, QDoubleSpinBox):
                 widget.valueChanged.connect(self._mark_pending)
+                widget.editingFinished.connect(self._schedule_auto_apply)
             elif isinstance(widget, QCheckBox):
                 widget.toggled.connect(self._mark_pending)
+                widget.toggled.connect(self._schedule_auto_apply)
 
     def _mark_pending(self, *_args) -> None:
         self._pending = True
+
+    def _schedule_auto_apply(self, *_args) -> None:
+        """提交型信号触发的自动应用（开关“修改后自动应用”开启时）。
+
+        经事件循环队列化执行：不在控件信号调用栈内改网络，同一交互
+        中多个控件先后触发只提交一次。
+        """
+        if not (self._auto_chk.isChecked() and self._pending):
+            return
+        QTimer.singleShot(0, self._run_auto_apply)
+
+    def _run_auto_apply(self) -> None:
+        """执行自动应用：不重建表单、校验失败静默（保持未应用）。"""
+        if not (self._auto_chk.isChecked() and self._pending):
+            return
+        self._auto_applying = True
+        try:
+            self.apply_pending(rebuild=False)
+        finally:
+            self._auto_applying = False
+
+    def _on_auto_apply_toggled(self, on: bool) -> None:
+        """开关状态持久化；开启时立即提交当前页已有的未应用输入。"""
+        QSettings("FlowTurbine", "FlowTurbine").setValue(
+            "property/auto_apply", bool(on))
+        if on:
+            self._schedule_auto_apply()
+
+    def _form_warning(self, title: str, text: str) -> None:
+        """表单校验弹窗：自动应用路径静默（点“应用修改”可查看错误）。"""
+        if self._auto_applying:
+            return
+        QMessageBox.warning(self, title, text)
 
     def has_pending_changes(self) -> bool:
         """当前属性页是否有尚未点击“应用修改”的输入。"""
         return bool(getattr(self, "_pending", False))
 
-    def apply_pending(self) -> bool:
+    def apply_pending(self, rebuild: bool = True) -> bool:
         """保存/求解前自动提交未应用的表单；无改动时不做任何事。
 
+        rebuild=False 供“修改后自动应用”使用：提交成功后不重建表单
+        （控件保持存活，焦点与进行中的交互不被打断）；校验失败时保持
+        pending，点“应用修改”按钮可看到具体错误。
         返回 False 表示输入校验失败，调用方应中止保存或求解。
         """
         if not self.has_pending_changes():
@@ -236,7 +300,7 @@ class PropertyPanel(QWidget):
         if handler is None:
             self._pending = False
             return True
-        return bool(handler())
+        return bool(handler(rebuild))
 
     def show_overview(self) -> None:
         self._clear()
@@ -272,6 +336,7 @@ class PropertyPanel(QWidget):
         self._node_id = node_id
         props = self._doc.network.nodes[node_id]
         box = QGroupBox(f"节点 {node_id}")
+        self._box = box  # 自动应用不重建表单时用于刷新标题
         form = QFormLayout(box)
         self._edit_node_id = QLineEdit(node_id)
         form.addRow("节点 ID", self._edit_node_id)
@@ -305,7 +370,7 @@ class PropertyPanel(QWidget):
                       "总温边界作进口总温（单一总温源时生效）。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
-        btn.clicked.connect(self._apply_node)
+        btn.clicked.connect(lambda: self._apply_node())
         self._layout.addWidget(box)
         self._layout.addWidget(note)
         self._layout.addWidget(btn)
@@ -314,15 +379,15 @@ class PropertyPanel(QWidget):
             self._edit_node_id, self._edit_pressure, self._edit_p0,
             self._edit_t0, self._edit_inflow))
 
-    def _apply_node(self) -> bool:
+    def _apply_node(self, rebuild: bool = True) -> bool:
         net = self._doc.network
         old = self._node_id
         new = self._edit_node_id.text().strip()
         if not new:
-            QMessageBox.warning(self, "无效", "节点 ID 不能为空")
+            self._form_warning("无效", "节点 ID 不能为空")
             return False
         if new != old and new in net.nodes:
-            QMessageBox.warning(self, "重名", f"节点 {new} 已存在")
+            self._form_warning("重名", f"节点 {new} 已存在")
             return False
         # 保留压力/注入以外的键（画布布局坐标 x/y 等）
         old_props = net.nodes.get(old, {})
@@ -339,7 +404,7 @@ class PropertyPanel(QWidget):
             if text := self._edit_inflow.text().strip():
                 props["inflow"] = float(text)
         except ValueError:
-            QMessageBox.warning(self, "无效", "压力/总温/注入须为数字")
+            self._form_warning("无效", "压力/总温/注入须为数字")
             return False
         rebuilt = {new if k == old else k: props if k == old else v
                    for k, v in net.nodes.items()}
@@ -352,7 +417,13 @@ class PropertyPanel(QWidget):
                 if comp.downstream == old:
                     comp.downstream = new
         self._doc.mark_dirty()
-        self.show_node(new)
+        if rebuild:
+            self.show_node(new)
+        else:
+            # 自动应用路径：不重建表单，保持控件与焦点不被打断
+            self._node_id = new
+            self._pending = False
+            self._box.setTitle(f"节点 {new}")
         return True
 
     # ------------------------------------------------------------ 元件
@@ -363,6 +434,7 @@ class PropertyPanel(QWidget):
         self._comp = comp
         self._cls = type(comp)
         box = QGroupBox(f"{self._cls.__name__} {comp_id}")
+        self._box = box  # 自动应用不重建表单时用于刷新标题
         form = QFormLayout(box)
         self._edit_comp_id = QLineEdit(comp_id)
         form.addRow("元件 ID", self._edit_comp_id)
@@ -437,7 +509,7 @@ class PropertyPanel(QWidget):
                       "参数前的圆点：勾选哪些，复制到同类元件时就复制哪些。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
-        btn.clicked.connect(self._apply_component)
+        btn.clicked.connect(lambda: self._apply_component())
         btn_copy = QPushButton("参数复制到同类元件")
         btn_copy.setToolTip(
             "将勾选的参数覆盖应用到所有同类型元件\n"
@@ -480,17 +552,17 @@ class PropertyPanel(QWidget):
         self._param_radios[name] = radio
         return cell
 
-    def _apply_component(self) -> bool:
+    def _apply_component(self, rebuild: bool = True) -> bool:
         net = self._doc.network
         old = self._comp.component_id
         new = self._edit_comp_id.text().strip()
         up = self._edit_up.text().strip()
         down = self._edit_down.text().strip()
         if not (new and up and down):
-            QMessageBox.warning(self, "无效", "元件 ID 与上下游节点不能为空")
+            self._form_warning("无效", "元件 ID 与上下游节点不能为空")
             return False
         if new != old and new in net.components:
-            QMessageBox.warning(self, "重名", f"元件 {new} 已存在")
+            self._form_warning("重名", f"元件 {new} 已存在")
             return False
         params: dict = {}
         try:
@@ -500,12 +572,12 @@ class PropertyPanel(QWidget):
                     value = c_to_k(value)  # 界面 ℃ -> 存储 K
                 params[name] = value
         except ValueError:
-            QMessageBox.warning(self, "无效", "数值参数格式错误")
+            self._form_warning("无效", "数值参数格式错误")
             return False
         try:
             new_comp = self._cls(new, up, down, **params)
         except (TypeError, ValueError) as exc:
-            QMessageBox.warning(self, "参数错误", str(exc))
+            self._form_warning("参数错误", str(exc))
             return False
         try:
             for key, edit in (("r_in", self._edit_r_in),
@@ -517,7 +589,7 @@ class PropertyPanel(QWidget):
                 else:
                     setattr(new_comp, key, None)
         except ValueError:
-            QMessageBox.warning(self, "无效", "旋转参数须为数字")
+            self._form_warning("无效", "旋转参数须为数字")
             return False
         rebuilt = {new if k == old else k: new_comp if k == old else v
                    for k, v in net.components.items()}
@@ -525,7 +597,13 @@ class PropertyPanel(QWidget):
         net.components.update(rebuilt)
         net.add_component(new_comp)  # 确保上下游节点已注册
         self._doc.mark_dirty()
-        self.show_component(new)
+        if rebuild:
+            self.show_component(new)
+        else:
+            # 自动应用路径：不重建表单，保持控件与焦点不被打断
+            self._comp = new_comp
+            self._pending = False
+            self._box.setTitle(f"{self._cls.__name__} {new}")
         return True
 
     def _copy_params_to_same_type(self) -> None:
@@ -614,6 +692,7 @@ class PropertyPanel(QWidget):
         self._clear()
         fluid = self._doc.fluid
         box = QGroupBox("工质")
+        self._box = box  # 自动应用不重建表单时用于刷新标题
         form = QFormLayout(box)
         self._edit_fluid_name = _NoWheelComboBox()
         self._edit_fluid_name.addItems(_COMMON_FLUIDS)
@@ -632,7 +711,7 @@ class PropertyPanel(QWidget):
                       "管道/肋化通道计入科氏力摩擦乘子。")
         note.setWordWrap(True)
         btn = QPushButton("应用修改")
-        btn.clicked.connect(self._apply_fluid)
+        btn.clicked.connect(lambda: self._apply_fluid())
         self._layout.addWidget(box)
         self._layout.addWidget(note)
         self._layout.addWidget(btn)
@@ -640,22 +719,25 @@ class PropertyPanel(QWidget):
         self._begin_form("fluid", (
             self._edit_fluid_name, self._edit_fluid_temp, self._edit_rpm))
 
-    def _apply_fluid(self) -> bool:
+    def _apply_fluid(self, rebuild: bool = True) -> bool:
         name = self._edit_fluid_name.currentText().strip()
         try:
             temperature = c_to_k(float(self._edit_fluid_temp.text()))
             rpm = float(self._edit_rpm.text().strip() or 0.0)
         except ValueError:
-            QMessageBox.warning(self, "无效", "温度/转速须为数字")
+            self._form_warning("无效", "温度/转速须为数字")
             return False
         try:
             fluid = Fluid(name, temperature=temperature)
             _ = fluid.density  # 触发 CoolProp 校验流体名
         except Exception as exc:  # noqa: BLE001  # GUI 边界兜底：CoolProp 异常弹窗提示
-            QMessageBox.warning(self, "工质无效", f"CoolProp 无法计算物性：{exc}")
+            self._form_warning("工质无效", f"CoolProp 无法计算物性：{exc}")
             return False
         self._doc.fluid = fluid
         self._doc.network.rpm = rpm
         self._doc.mark_dirty()
-        self.show_fluid()
+        if rebuild:
+            self.show_fluid()
+        else:
+            self._pending = False
         return True
