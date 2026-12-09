@@ -221,6 +221,27 @@ class TestTotalPressureBoundary:
         assert aero["nodes"]["in"]["T0"] == pytest.approx(800.0)
         assert aero["nodes"]["in"]["is_total_bc"]
 
+    def test_total_bc_element_inlet_p0_equals_boundary(self) -> None:
+        """总压边界：元件端口总压 = 边界给定值，入口动压不重复计入。
+
+        总压边界即滞止容器（容器内流速趋零，静压 = 总压），元件端口
+        总压应恒等于边界值、端口静压 = P0 − 动压头。历史行为把节点
+        容器静压再叠加动压，P0_in = P0 + 动压 > 边界值（入口动压
+        重复计入）。静压边界端口不受影响（节点静压 + 动压 = 端口总压）。
+        """
+        net, fluid = _series_net({"total_pressure": 5.0e5})
+        res = SteadySolver(net, fluid).solve()
+        aero = compute_aero(net, res, fluid)
+        p1 = aero["components"]["P1"]
+        assert p1["P0_in"] == pytest.approx(5.0e5)  # 恰为边界值
+        # dp0 = 端口总压差（元件内总压损失），不再含重复动压
+        assert p1["dp0"] == pytest.approx(
+            p1["P0_in"] - p1["P0_out"])
+        assert p1["dp0"] > 0
+        # 静压边界下游端口：仍为节点静压 + 动压（管口恢复约定）
+        assert aero["components"]["P2"]["P0_in"] > \
+            res["node_pressures"]["mid"]
+
     def test_static_bc_takes_precedence(self) -> None:
         """同时给静压与总压时静压优先（求解用静压）。"""
         net, fluid = _series_net({"pressure": 5.0e5, "total_pressure": 9.0e5})

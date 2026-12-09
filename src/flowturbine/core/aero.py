@@ -13,6 +13,10 @@
   （Ma→0 时退化为 p + ρv²/2）；
 - 节点总压/总温按"腔室约定"取相邻元件端点中的最大流速做滞止
   （供气腔流速趋零时节点总压≈静压）；
+- 总压边界端口：元件端口总压 = 边界给定值。总压边界即滞止容器
+  （容器内流速趋零，静压 = 总压 = 给定值），端口静压 = P0 − 动压头
+  （由 Ma 等熵关系隐含）。节点静压存的就是容器口径原值，若再按
+  "静压 + 动压"推端口总压，会把入口动压重复计入（P0_in > P0 边界）；
 - 元件总压降 Δp0 = P0_in − P0_out：含摩擦/局部损失与动压变化，
   绝热无功流动中总温守恒（T0_in = T0_out）。
 """
@@ -135,12 +139,19 @@ def compute_aero(network, results: dict, fluid, node_temperatures=None,
             t_out, t0_out = _temps(comp.downstream, v)
         p_up = results.get("node_pressures", {}).get(comp.upstream)
         p_dn = results.get("node_pressures", {}).get(comp.downstream)
+        up_p0 = network.nodes.get(comp.upstream, {}).get("total_pressure")
         ma = mach_number(v, 0.5 * (t_in + t_out), gamma, r_gas)
         info = {"v": v, "Ma": ma, "T_in": t_in, "T_out": t_out,
                 "T0_in": t0_in, "T0_out": t0_out,
                 "P0_in": None, "P0_out": None, "dp0": None}
         if p_up is not None:
-            info["P0_in"] = total_pressure(p_up, t_in, v, gamma, r_gas)
+            if up_p0 is not None:
+                # 总压边界：端口总压 = 边界给定值（容器滞止，端口静压
+                # = P0 − 动压头）。节点静压存的是容器口径原值（静=总），
+                # 再叠加动压会把入口动压重复计入（P0_in > P0 边界）。
+                info["P0_in"] = float(up_p0)
+            else:
+                info["P0_in"] = total_pressure(p_up, t_in, v, gamma, r_gas)
         if p_dn is not None:
             info["P0_out"] = total_pressure(p_dn, t_out, v, gamma, r_gas)
         if info["P0_in"] is not None and info["P0_out"] is not None:
