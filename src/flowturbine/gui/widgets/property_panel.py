@@ -56,6 +56,11 @@ _STRING_CHOICES: dict[str, tuple[str, ...]] = {
     "model": ("flowmaster", "textbook"),
 }
 
+# 联合类型（float | None）参数的占位提示（按参数名定制，缺省为通用文案）
+_PLACEHOLDERS: dict[str, str] = {
+    "K": "留空 = 由 Cd 驱动",
+}
+
 # 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
 _COMMON_FLUIDS = [
     "Air", "Nitrogen", "CarbonDioxide", "Helium", "Argon",
@@ -137,7 +142,8 @@ def _make_editor(default: object, annotation: object,
         return edit, edit.text
     if isinstance(annotation, types.UnionType):  # float | None
         edit = QLineEdit()
-        edit.setPlaceholderText("留空 = 自动/默认")
+        edit.setPlaceholderText(
+            _PLACEHOLDERS.get(name, "留空 = 自动/默认"))
         if default is not inspect.Parameter.empty and default is not None:
             edit.setText(f"{default:.6g}")
         return edit, (lambda: None if not edit.text().strip()

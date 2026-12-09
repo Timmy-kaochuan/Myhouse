@@ -24,6 +24,13 @@
   mdot = Cd·A·p1·ψ(p2/p1)·sqrt(2/(R·T_t1))，不可压极限即
   mdot = Cd·A·sqrt(2·ρ·Δp)。能量守恒自洽：Cd→1 时收敛到物理上限
   A·sqrt(2ρΔp)，适合设计选型与方案对比。
+- K 驱动（给定 K 时启用，Cd 退为描述参数）：Flowmaster CD 面板的
+  K 模式，损失系数直接输入、与 Cd 解耦（FM 报告实证 K 与 Cd 是
+  两个独立输入位：12-09 报告 Cd=1.0 仍有 K=0.2965 阻力）。语义：
+  ΔP0 = K·ρv²/2（元件进口总压 → 下游静压；容器节点即边界给定值），
+  等效喉部面积 A/√K，闭式一步求解；不可压极限 mdot = A·sqrt(2ρΔp/K)。
+  适用：厂家只给 K 的算例；也规避 Cd→1 时 flowmaster 口径的动压
+  自反馈退化（该口径在 Cd=1 处静损归零，解落入自反馈伪支路）。
 """
 
 import math
@@ -38,10 +45,13 @@ class Orifice(Component):
 
     def __init__(self, component_id: str, upstream: str, downstream: str,
                  diameter: float = 0.0005, Cd: float = 0.7,
-                 count: int = 1, model: str = "flowmaster") -> None:
+                 count: int = 1, model: str = "flowmaster",
+                 K: float | None = None) -> None:
         super().__init__(component_id, upstream, downstream)
         if diameter <= 0 or Cd <= 0 or count < 1:
             raise ValueError("要求 diameter>0, Cd>0, count>=1")
+        if K is not None and K <= 0:
+            raise ValueError("K 须 >0（留空 = 由 Cd 驱动）")
         if model not in self._MODELS:
             raise ValueError(
                 f"model 须为 {'/'.join(self._MODELS)}，收到 {model!r}")
@@ -49,10 +59,18 @@ class Orifice(Component):
         self.Cd = Cd              # 综合流量系数 [-]
         self.count = count        # 并联孔数 [-]
         self.model = model        # 气体口径："flowmaster" | "textbook"
+        self.K = K                # 损失系数直接输入（给定后覆盖 Cd 驱动）[-]
         self.area = count * math.pi * diameter ** 2 / 4  # 总喉部面积 [m^2]
 
     def pressure_drop(self, flow_rate: float, fluid) -> float:
-        """给定体积流量 [m^3/s] 的孔口压降 [Pa]（非负）。"""
+        """给定体积流量 [m^3/s] 的孔口压降 [Pa]（非负）。
+
+        K 驱动时 ΔP = K·ρv²/2（v 按总面积，FM K 定义），否则为
+        Cd·A 节流特性 ΔP = ρ(Q/(Cd·A))²/2。
+        """
+        if self.K is not None:
+            v = abs(flow_rate) / self.area
+            return self.K * 0.5 * fluid.density * v * v
         v = abs(flow_rate) / (self.Cd * self.area)
         return 0.5 * fluid.density * v * v
 
@@ -61,6 +79,13 @@ class Orifice(Component):
         return abs(flow_rate) / self.area
 
     def flow_at(self, dp: float, fluid) -> float:
-        """解析反演孔口方程：Q = Cd·A·sqrt(2|dp|/ρ)，零迭代精确解。"""
-        q = self.Cd * self.area * math.sqrt(2.0 * abs(dp) / fluid.density)
+        """解析反演孔口方程（零迭代精确解，带方向）。
+
+        K 驱动：Q = A·sqrt(2|dp|/(ρ·K))；Cd 驱动：Q = Cd·A·sqrt(2|dp|/ρ)。
+        """
+        if self.K is not None:
+            q = self.area * math.sqrt(
+                2.0 * abs(dp) / (fluid.density * self.K))
+        else:
+            q = self.Cd * self.area * math.sqrt(2.0 * abs(dp) / fluid.density)
         return math.copysign(q, dp)

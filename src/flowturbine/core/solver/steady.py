@@ -383,6 +383,12 @@ class SteadySolver:
         model = "textbook"：教科书口径，驱动仅取静压差（无动压回收）：
           P_t1 = 节点静压 + 旋转增压，P_stat2 = 下游节点静压。
         p1_eff 与流量无关，闭式一步求解。Cd→1 时收敛到能量守恒上限。
+
+        K 驱动（comp.K 给定时优先，Cd/model 不参与水力）：FM CD 面板
+        K 模式，损失系数与 Cd 解耦直接输入：ΔP0 = K·ρv²/2 = 元件进口
+        总压 − 下游静压（容器节点即边界给定值），等效喉部面积 A/√K，
+        闭式一步求解。12-09 FM 报告复现（ΔP0=128.4 Pa、K=0.2965、
+        7 mm → v=11.42 m/s、ṁ=2.92 g/s）见 tests/test_orifice.py。
         """
         gamma = fluid.gamma
         r_gas = fluid.gas_constant
@@ -397,19 +403,19 @@ class SteadySolver:
         t0 = self._t0_ref
         rho1 = p1 / (r_gas * t0)
 
-        def _fm_flow(p1_eff: float) -> float:
-            """Flowmaster Eq2-3：arm1 总压 → arm2 静压 的孔口流量。"""
+        def _fm_flow(p1_eff: float, area_eff: float) -> float:
+            """Flowmaster Eq2-3：进口总压 p1_eff → arm2 静压 的孔口流量。"""
             if p2 >= p1_eff:
                 # 无正驱动（含割线/倒灌支探针越界）：无流。
                 # ψ 公式在 p2/p1_eff > 1 时根号内为负，必须拦截。
                 return 0.0
             if p2 / p1_eff <= crit:
-                return (comp.Cd * comp.area * p1_eff
+                return (area_eff * p1_eff
                         * math.sqrt(gamma / r_gas / t0)
                         * crit ** ((gamma + 1.0) / (2.0 * (gamma - 1.0))))
             ratio = p2 / p1_eff
             x = ratio ** (2.0 / gamma) - ratio ** ((gamma + 1.0) / gamma)
-            return (comp.Cd * comp.area * p1_eff
+            return (area_eff * p1_eff
                     * math.sqrt(2.0 * gamma / (r_gas * t0 * (gamma - 1.0))
                                 * x))
 
@@ -423,32 +429,50 @@ class SteadySolver:
                        + 0.5 * rho_e * v1 * v1)
             return p_e
 
-        if getattr(comp, "model", "flowmaster") == "textbook":
-            # 教科书口径：无动压反馈，p1_eff 与流量无关 -> 闭式解
-            p1_eff = p1 + self._rotation_head(comp, rho1)
-            m1 = _fm_flow(p1_eff)
+        def _closed_form(p1_eff: float, area_eff: float) -> float:
+            """p1_eff 与流量无关的口径（textbook / K 驱动）：闭式一步解。"""
+            m1 = _fm_flow(p1_eff, area_eff)
             if p2 / p1_eff <= crit:
                 self._choked.add(comp.component_id)
             else:
                 self._choked.discard(comp.component_id)
-            rho1 = p1_eff / (r_gas * t0)
-            self._q_local[comp.component_id] = sign * abs(m1) / rho1
+            rho_e = p1_eff / (r_gas * t0)
+            self._q_local[comp.component_id] = sign * abs(m1) / rho_e
             return sign * m1
 
+        k_coef = getattr(comp, "K", None)
+        if k_coef is not None:
+            # K 驱动（FM CD 面板 K 模式，与 Cd 解耦）：损失系数直接输入，
+            # ΔP0 = K·ρv²/2 = 元件进口总压 − 下游静压（容器节点即边界
+            # 给定值），Cd 不参与水力；等效喉部面积 A/√K。
+            return _closed_form(p1 + self._rotation_head(comp, rho1),
+                                comp.area / math.sqrt(k_coef))
+
+        if getattr(comp, "model", "flowmaster") == "textbook":
+            # 教科书口径：无动压反馈，p1_eff 与流量无关 -> 闭式解
+            return _closed_form(p1 + self._rotation_head(comp, rho1),
+                                comp.Cd * comp.area)
+
+        if comp.Cd >= 1.0:
+            raise ValueError(
+                f"孔板 {comp.component_id} Cd≥1 使 flowmaster 口径退化"
+                "（K=1/Cd²−1→0，静损归零后解落入动压自反馈伪支路）："
+                "请改用 K 直接输入或 textbook 口径")
+
         def _resid(m: float) -> float:
-            return m - _fm_flow(_arm1_total(m))
+            return m - _fm_flow(_arm1_total(m), comp.Cd * comp.area)
 
         # 割线法解 m = _fm_flow(arm1 总压(m))：动压头反馈增益接近 1
         # （Cd 较大时），普通定点迭代收敛过慢，割线法 ~6 步达 1e-10。
         m0, f0 = 0.0, _resid(0.0)
-        m1 = _fm_flow(_arm1_total(m0))
+        m1 = _fm_flow(_arm1_total(m0), comp.Cd * comp.area)
         f1 = _resid(m1)
         for _ in range(12):
             if abs(f1) <= 1e-10 * max(abs(m1), 1e-30) or f1 == f0:
                 break
             m2 = m1 - f1 * (m1 - m0) / (f1 - f0)
             if not math.isfinite(m2) or m2 <= 0.0:
-                m2 = _fm_flow(_arm1_total(m1))   # 割线越界：回退一步定点
+                m2 = _fm_flow(_arm1_total(m1), comp.Cd * comp.area)  # 割线越界：回退一步定点
             m0, f0 = m1, f1
             m1 = m2
             f1 = _resid(m1)
