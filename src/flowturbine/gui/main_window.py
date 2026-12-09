@@ -59,6 +59,8 @@ _COMPONENT_ACTIONS = [
     ("Reducer", "添加变径管(&R)", "R"),
     ("Entrance", "添加入口(&N)", "EN"),
     ("Exit", "添加出口(&X)", "EX"),
+    ("FlowSource", "添加流量源(&S)", "FS"),
+    ("PressureSource", "添加压力源(&B)", "PS"),
 ]
 
 
@@ -674,8 +676,12 @@ class MainWindow(QMainWindow):
         upstream = (self._selected_node_id()
                     or next(iter(self._doc.network.nodes), None)
                     or self._unique_node_id())
-        comp = cls(cid, upstream, self._unique_node_id(),
-                   **default_component_params(cls))
+        if getattr(cls, "single_port", False):
+            # 源元件（单端口）：挂在选中节点（或首个节点）上，无下游
+            comp = cls(cid, upstream, **default_component_params(cls))
+        else:
+            comp = cls(cid, upstream, self._unique_node_id(),
+                       **default_component_params(cls))
         self._doc.network.add_component(comp)
         self._doc.mark_dirty()
         self._show_property_tab()
@@ -728,9 +734,12 @@ class MainWindow(QMainWindow):
                     or next(iter(self._doc.network.nodes), None))
         if upstream not in self._doc.network.nodes:
             upstream = self._unique_node_id()
-        dn = self._unique_node_id()
         try:
-            comp = cls(cid, upstream, dn, **clip["params"])
+            if getattr(cls, "single_port", False):
+                comp = cls(cid, upstream, **clip["params"])
+            else:
+                comp = cls(cid, upstream, self._unique_node_id(),
+                           **clip["params"])
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "粘贴失败", str(exc))
             return

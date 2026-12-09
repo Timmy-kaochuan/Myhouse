@@ -80,6 +80,7 @@ class SteadySolver:
         self._t0_ref = fluid.temperature   # 网络参考总温（单一总温边界时更新）
         self._choked = set()               # 壅塞孔板 id
         self._q_local = {}                 # 元件当地体积流量缓存（结果装配用）
+        self._src_static = {}              # 压力源静压口径 {节点: Pa}
         # 旋转效应：ω [rad/s] 由 network.rpm 换算；元件可选动态属性
         # r_in/r_out [m]（到旋转轴距离）、coriolis_k [-]（科氏摩擦乘子
         # 系数，None 视为 1.0）
@@ -87,10 +88,12 @@ class SteadySolver:
         self._dp_rot = {}                  # 元件离心增压缓存（结果装配用）
 
     def _boundary_pressure(self, nid: str) -> float:
-        """边界节点有效静压：总压边界用换算值，其余用节点静压。"""
+        """边界节点有效静压：静压源优先，其次总压换算值，其余用节点静压。"""
+        if nid in self._src_static:
+            return self._src_static[nid]
         if nid in self._bc_static:
             return self._bc_static[nid]
-        return self.network.nodes[nid]["pressure"]
+        return self.network.nodes[nid].get("pressure")
 
     # ------------------------------------------------------------------ 串联
 
@@ -178,9 +181,17 @@ class SteadySolver:
         if self._is_gas:
             # 外部注入按体积流量给出：乘参考密度换算为质量流量 [kg/s]
             inflow = inflow * self.fluid.density
+        # 流量源（FM Source: Flow）：强加注入，气体 [kg/s] / 液体
+        # [m³/s] 按各自口径直接进残差（质量口径不经参考密度换算）
+        for comp in self.network.components.values():
+            if getattr(comp, "direction", None) in ("inject", "extract"):
+                i = idx.get(comp.upstream)
+                if i is not None:
+                    inflow[i] += comp.signed_injection(self._is_gas)
 
         if not known and not inflow.any():
-            raise ValueError("至少需要一个压力边界节点或带外部注入(inflow)的节点")
+            raise ValueError(
+                "至少需要一个压力边界节点、压力源或带外部注入的节点")
         self._check_topology(unknown)
 
         # 总压边界节点（total_pressure，无静压）：容器内流速趋零，
@@ -198,6 +209,15 @@ class SteadySolver:
             for n, props in self.network.nodes.items()
             if props.get("pressure") is None
             and props.get("total_pressure") is not None}
+        # 压力源（FM Source: Pressure）并入边界映射，源值优先于节点
+        # props（同节点冲突由拓扑校验 lint 警告）：总压口径并入
+        # _total_bc（滞止容器语义），静压口径入 _src_static
+        for comp in self.network.components.values():
+            ptype = getattr(comp, "pressure_type", None)
+            if ptype == "total":
+                self._total_bc[comp.upstream] = float(comp.pressure)
+            elif ptype == "static":
+                self._src_static[comp.upstream] = float(comp.pressure)
         self._bc_static = dict(self._total_bc)
         result = self._solve_once(known, unknown, idx, known_set,
                                   inflow, fluid_map)
@@ -282,18 +302,53 @@ class SteadySolver:
         node_pressures.update({n: float(p[i]) for n, i in idx.items()})
 
         components = {}
+        flows: dict[str, float] = {}
         for comp in self.network.components.values():
+            if getattr(comp, "single_port", False):
+                continue
             fluid = self._fluid_for(comp, fluid_map)
             dp = node_pressures[comp.upstream] - node_pressures[comp.downstream]
             m = self._comp_mass_flow(comp, node_pressures[comp.upstream],
                                      node_pressures[comp.downstream], fluid)
             q = self._q_local.get(
                 comp.component_id, m / fluid.density if m else 0.0)
+            flows[comp.component_id] = (q if not self._is_gas else m)
             info = {"flow_rate": q, "mass_flow": m, "pressure_drop": dp,
                     "dp_rotation": self._dp_rot.get(comp.component_id, 0.0)}
             if hasattr(comp, "velocity"):
                 info["velocity"] = comp.velocity(abs(q))
             components[comp.component_id] = info
+
+        # 源元件结果：流量源 = 给定注入；压力源 = 节点连续性反算的
+        # 供给量（Σ流入 − Σ流出 + 外部注入 + 同节点流量源）
+        rho_ref = self.fluid.density
+        for comp in self.network.components.values():
+            if not getattr(comp, "single_port", False):
+                continue
+            nid = comp.upstream
+            if hasattr(comp, "direction"):  # 流量源
+                s = comp.signed_injection(self._is_gas)
+            else:  # 压力源：供给量 = Σ流出 − Σ流入 − 外部注入 − 同节点流量源
+                # （节点平衡 Σ入 − Σ出 + 注入 + 源供给 = 0 的反解）
+                s = -self.network.nodes[nid].get("inflow", 0.0)
+                if self._is_gas:
+                    s = s * rho_ref
+                for c2 in self.network.components.values():
+                    if getattr(c2, "single_port", False):
+                        if c2 is not comp and c2.upstream == nid \
+                                and hasattr(c2, "direction"):
+                            s -= c2.signed_injection(self._is_gas)
+                        continue
+                    f2 = flows.get(c2.component_id, 0.0)
+                    if c2.upstream == nid:
+                        s += f2
+                    if c2.downstream == nid:
+                        s -= f2
+            m = s if self._is_gas else s * rho_ref
+            q = s if not self._is_gas else (s / rho_ref if rho_ref else 0.0)
+            components[comp.component_id] = {
+                "flow_rate": q, "mass_flow": m,
+                "pressure_drop": 0.0, "dp_rotation": 0.0}
 
         return {
             "converged": converged,
@@ -314,10 +369,13 @@ class SteadySolver:
     # ---------------------------------------------------------------- 可压缩
 
     def _setup_compressible(self) -> None:
-        """参考总温与壅塞集合：单一总温边界节点作进口总温。"""
+        """参考总温与壅塞集合：单一总温边界（节点或源元件）作进口总温。"""
         t0s = [float(props["total_temperature"])
                for props in self.network.nodes.values()
                if props.get("total_temperature") is not None]
+        t0s += [float(c.total_temperature)
+                for c in self.network.components.values()
+                if getattr(c, "total_temperature", None) is not None]
         self._t0_ref = t0s[0] if len(t0s) == 1 else self.fluid.temperature
         self._choked = set()
         self._q_local = {}
@@ -501,17 +559,21 @@ class SteadySolver:
                         fluid) -> float:
         """内部导管质量流量 [kg/s]（带符号）：FM 口径行进求解。
 
-        端口连接语义（FM dry node 滞止口径——FM 网络只有总压节点）：
-        - 边界节点（总压或静压设定，均为容器滞止，P0 = 节点值）：
-          端口静压 Ps = P0 − ½ρV²，动压头在此自洽计入，不经过
-          _tap_solve（与孔板 FM 口径同理）；
-        - 内部节点：端口静压 = 节点压力（duct-duct / duct-pipe 交界
-          面积连续时动压头自然抵消）。
+        端口连接语义（FM dry node 腔室口径——FM 网络节点为滞止腔室）：
+        - 进口：边界节点（总压/静压设定，均为滞止容器，P0 = 节点值）
+          端口静压 Ps = P0 − ½ρV²（加速进导管可逆，动压头由连续性
+          自洽计入，不经过 _tap_solve）；内部节点静压直连（duct-duct /
+          duct-pipe 交界面积连续时动压头自然抵消）。
+        - 出口：静压直连。射流排入腔室时动压头在腔室内耗散，腔室
+          总压 = 出口静压（FM 排气口径）——若按"出口滞止回收"定义
+          （Ps + ½ρV² = P0），流量响应在 p_in→P0_out 处出现平方根
+          尖点（动压增益压过摩擦时出口滞止压力随流量先升），牛顿
+          在尖点处步长趋零无法收敛；静压直连响应单调，物理上对应
+          导管排入大腔。
 
         march 从进口端口绝对静压起步（RK4 积分动量+能量方程，旋转
-        体力项 ρω²H·dH/dx 在方程内），二分求 ṁ 使出口端口滞止压力
-        吻合下游边界节点（或出口静压吻合内部节点）。行进按流向
-        定向：逆流时几何反向采样。
+        体力项 ρω²H·dH/dx 在方程内），扫描+二分求 ṁ 使出口端口静压
+        吻合下游节点。行进按流向定向：逆流时几何反向采样。
         """
         nodes = self.network.nodes
 
@@ -525,12 +587,10 @@ class SteadySolver:
         reverse = sign < 0
         t0 = self._t0_ref
         up_id = comp.downstream if reverse else comp.upstream
-        dn_id = comp.upstream if reverse else comp.downstream
         boundary_in = _is_boundary(up_id)
-        boundary_out = _is_boundary(dn_id)
 
-        def _port2(m: float) -> float:
-            """给定质量流量的出口端口压力（含滞止动压头语义）。"""
+        def _port2(m: float) -> tuple[float, dict]:
+            """给定质量流量的出口端口静压与行进剖面。"""
             ps1 = p1
             if boundary_in:
                 # 进口滞止换算：Ps = P0 − ½ρV²（V 由连续性自洽）
@@ -540,37 +600,66 @@ class SteadySolver:
                     v1 = m / (rho1 * a1) if m > 0.0 else 0.0
                     ps1 = p1 - 0.5 * rho1 * v1 * v1
             res = comp.march_hydraulic(ps1, t0, m, fluid, reverse=reverse)
-            p2c = res["p_out"]
-            if boundary_out:
-                p2c += 0.5 * res["rho_out"] * res["v_out"] ** 2
-            return p2c
+            return res["p_out"], res
 
-        def _resid(m: float) -> float:
+        def _f(m: float):
+            """出口端口压力残差；行进非物理（壅塞/非正静压）返回 None
+            表示连续支到此结束。"""
             try:
-                return _port2(m) - p2
+                p2c, _res = _port2(m)
+                return p2c - p2
             except ValueError:
-                return -1.0  # 壅塞/非物理：视为流量超限，保持区间变号
+                return None
 
-        f0 = _resid(0.0)
-        if f0 < 0.0:
-            # 零流已越过目标压力（旋转助推不足）：无正向流动解
+        # 从零流向上扫描第一个连续支变号点再求根。出口滞止压力随流量
+        # 的响应非单调：小流量区动压增益可压过摩擦（f·L/D<1 时出口
+        # 滞止压力先升），故 f0<0 不代表无解——真实平衡可能是动压把
+        # 出口滞止压力顶回目标值；反过来 f0>0 也可能只在衰减支交零。
+        # 几何倍增扫描保证跨越根的相邻探针变号；壅塞截断（None）不产
+        # 伪根，无根时按零流返回（外层牛顿以不收敛呈现，避免中途抛错
+        # 打断迭代）。
+        f0 = _f(0.0)
+        if f0 is None:
+            f0 = -1.0
+        root = None
+        if f0 == 0.0:
+            root = 0.0
+        else:
+            lo_m, lo_f = 0.0, f0
+            hi = max(1e-9, 1e-7 * fluid.density * comp.flow_area)
+            for _ in range(80):
+                fh = _f(hi)
+                if fh is None:
+                    # 探针越过连续支末端（壅塞/非物理触发是流量单调
+                    # 的，连续支为区间前缀）：二分回退找末端 m_c；末
+                    # 端 f<0 说明变号发生在 [lo_m, m_c) 内
+                    a, b = lo_m, hi
+                    m_c, f_c = lo_m, lo_f
+                    for _ in range(60):
+                        mid = 0.5 * (a + b)
+                        fm = _f(mid)
+                        if fm is None:
+                            b = mid
+                        else:
+                            a = m_c = mid
+                            f_c = fm
+                    if f_c < 0.0:
+                        root = brentq(lambda mm: _f(mm), lo_m, m_c,
+                                      xtol=1e-12, rtol=1e-12)
+                    break
+                if lo_f == 0.0 or lo_f * fh < 0.0:
+                    root = brentq(lambda mm: _f(mm), lo_m, hi,
+                                  xtol=1e-12, rtol=1e-12)
+                    break
+                lo_m, lo_f = hi, fh
+                hi *= 2.0
+        if root is None:
             self._q_local[comp.component_id] = 0.0
             return 0.0
-        hi = max(1e-9, 1e-7 * fluid.density * comp.flow_area)
-        for _ in range(80):
-            if _resid(hi) < 0.0:
-                break
-            hi *= 2.0
-        else:
-            raise RuntimeError(
-                f"{comp.component_id}: 出口压力目标 {p2:.1f} Pa 无法在"
-                "亚声速范围内达到（请检查边界压差）")
-        m = brentq(_resid, 0.0, hi, xtol=1e-12, rtol=1e-12)
-        res = comp.last_march or comp.march_hydraulic(p1, t0, m, fluid,
-                                                      reverse=reverse)
+        _p2c, res = _port2(root)
         rho_in = res["rho_in"]
-        self._q_local[comp.component_id] = sign * m / rho_in
-        return sign * m
+        self._q_local[comp.component_id] = sign * root / rho_in
+        return sign * root
 
     def _tap_solve(self, comp, p_up: float, p_dn: float, fluid,
                    flow_fn) -> tuple[float, float, float, float]:
@@ -737,22 +826,29 @@ class SteadySolver:
     def _node_sets(self) -> tuple[list, list]:
         """划分压力边界节点与未知压力节点。
 
-        边界 = 静压边界（pressure）或总压边界（total_pressure 且未给
-        静压；同时给出时静压优先）。
+        边界 = 静压边界（pressure）、总压边界（total_pressure 且未给
+        静压；同时给出时静压优先）或压力源元件所在节点。
         """
+        src_nodes = set()
+        for comp in self.network.components.values():
+            if getattr(comp, "pressure_type", None) in ("total", "static"):
+                src_nodes.add(comp.upstream)
         known = [n for n, props in self.network.nodes.items()
                  if props.get("pressure") is not None
                  or (props.get("total_pressure") is not None
-                     and props.get("pressure") is None)]
+                     and props.get("pressure") is None)
+                 or n in src_nodes]
         known_set = set(known)
         unknown = [n for n in self.network.nodes if n not in known_set]
         return known, unknown
 
     def _check_topology(self, unknown: list) -> None:
-        """校验拓扑：未知节点必须连接元件。"""
-        connected = (set() if not self.network.components else
-                     {c.upstream for c in self.network.components.values()} |
-                     {c.downstream for c in self.network.components.values()})
+        """校验拓扑：未知节点必须连接元件（源元件的单端口也算连接）。"""
+        connected: set[str] = set()
+        for c in self.network.components.values():
+            connected.add(c.upstream)
+            if c.downstream is not None:
+                connected.add(c.downstream)
         for n in unknown:
             if n not in connected:
                 raise ValueError(f"未知节点 {n} 未连接任何元件")
@@ -782,7 +878,8 @@ class SteadySolver:
         return max((abs(self._comp_flow(
                     comp, p_all[comp.upstream], p_all[comp.downstream],
                     self._fluid_for(comp, fluid_map)))
-                    for comp in self.network.components.values()), default=0.0)
+                    for comp in self.network.components.values()
+                    if not getattr(comp, "single_port", False)), default=0.0)
 
     def _residuals(self, p_vec: np.ndarray, idx: dict,
                    known_set: set, inflow: np.ndarray,
@@ -791,6 +888,8 @@ class SteadySolver:
         p_all = self._pressures(p_vec, idx, known_set)
         F = np.zeros(len(idx))
         for comp in self.network.components.values():
+            if getattr(comp, "single_port", False):
+                continue  # 源元件：注入已在 inflow 向量中，不构成流动边
             fluid = self._fluid_for(comp, fluid_map)
             f = self._comp_flow(comp, p_all[comp.upstream],
                                 p_all[comp.downstream], fluid)
@@ -807,6 +906,8 @@ class SteadySolver:
         p_all = self._pressures(p_vec, idx, known_set)
         J = np.zeros((len(idx), len(idx)))
         for comp in self.network.components.values():
+            if getattr(comp, "single_port", False):
+                continue  # 源元件不依赖节点压力（强加注入），零导数
             fluid = self._fluid_for(comp, fluid_map)
             iu, idn = idx.get(comp.upstream), idx.get(comp.downstream)
             if iu is None and idn is None:

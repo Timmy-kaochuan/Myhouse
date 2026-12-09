@@ -320,17 +320,17 @@ def _gas_network(**duct_kw):
 
 
 def test_gas_nodal_solve_total_pressure_boundary():
-    """气体管网：FM dry node 滞止口径 + march 自洽（独立复算一致）。
+    """气体管网：进口滞止换算 + 出口静压直连（独立复算一致）。
 
-    边界节点（无论静压/总压设定）对导管均为滞止容器：端口静压
-    Ps = P0 − ½ρV²，出口滞止压力 Ps + ½ρV² 吻合下游边界值。
+    进口边界节点为滞止容器：Ps = P0 − ½ρV²；出口按 FM dry node 排气
+    口径静压直连（动压头在腔室内耗散，P0_出口 = 出口静压）。
     """
     net = _gas_network()
     air = _air()
     r = SteadySolver(net, air).solve()
     m = r["components"]["D"]["mass_flow"]
     assert r["converged"] and m > 0
-    # 独立复算：两端滞止换算迭代 + march 终点滞止压力 == 4.5e5
+    # 独立复算：进口滞止换算迭代 + march 终点静压 == 4.5e5
     duct = net.components["D"]
     r_gas = air.gas_constant
     ps1 = 5e5
@@ -338,8 +338,7 @@ def test_gas_nodal_solve_total_pressure_boundary():
         rho1 = ps1 / (r_gas * 500.0)
         ps1 = 5e5 - 0.5 * rho1 * (m / (rho1 * A)) ** 2
     res = duct.march_hydraulic(ps1, 500.0, m, air)
-    p2_total = res["p_out"] + 0.5 * res["rho_out"] * res["v_out"] ** 2
-    assert abs(p2_total / 4.5e5 - 1.0) < 1e-8
+    assert abs(res["p_out"] / 4.5e5 - 1.0) < 1e-8
     # 绝热：出口总温守恒
     assert abs(res["t0_out"] - 500.0) < 1e-8
 
@@ -347,8 +346,8 @@ def test_gas_nodal_solve_total_pressure_boundary():
 def test_gas_nodal_reverse_flow():
     """下游高压时倒灌：负质量流量、行进反向定向、口径独立复算。
 
-    FM dry node 滞止口径两端对称：进口 Ps = P0 − ½ρV²，出口
-    Ps + ½ρV² 吻合下游边界值（总压边界 4.5e5）。
+    进口（静压边界 5e5）滞止换算 Ps = P0 − ½ρV²；出口（总压边界
+    4.5e5）按排气口径静压直连。
     """
     net = Network()
     net.add_node("in", total_pressure=4.5e5, total_temperature=500.0)
@@ -367,8 +366,7 @@ def test_gas_nodal_reverse_flow():
         rho1 = ps1 / (r_gas * 500.0)
         ps1 = 5e5 - 0.5 * rho1 * (abs(m) / (rho1 * A)) ** 2
     res = duct.march_hydraulic(ps1, 500.0, abs(m), air, reverse=True)
-    p2_total = res["p_out"] + 0.5 * res["rho_out"] * res["v_out"] ** 2
-    assert abs(p2_total / 4.5e5 - 1.0) < 1e-8
+    assert abs(res["p_out"] / 4.5e5 - 1.0) < 1e-8
     assert abs(res["t0_out"] - 500.0) < 1e-8
 
 

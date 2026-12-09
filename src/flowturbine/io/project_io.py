@@ -26,9 +26,11 @@ from flowturbine.core.components import (
     Elbow,
     Entrance,
     Exit,
+    FlowSource,
     InternalDuct,
     Orifice,
     Pipe,
+    PressureSource,
     Pump,
     Reducer,
     RibbedChannel,
@@ -45,7 +47,8 @@ _VERSION = 1
 COMPONENT_TYPES: dict[str, type] = {
     cls.__name__: cls
     for cls in (Pipe, RibbedChannel, InternalDuct, Valve, Pump, Orifice,
-                Elbow, Tee, Reducer, Entrance, Exit)
+                Elbow, Tee, Reducer, Entrance, Exit, FlowSource,
+                PressureSource)
 }
 
 # 构造参数名 -> 对象属性名（仅当二者不同时需要登记）

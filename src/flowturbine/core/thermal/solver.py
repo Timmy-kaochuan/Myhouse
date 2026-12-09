@@ -18,6 +18,7 @@ ThermalSolver 在水力解（SteadySolver）之上传播能量：
 
 from dataclasses import dataclass, field
 
+from flowturbine.core.aero import is_gas
 from flowturbine.core.fluid import Fluid
 from flowturbine.core.network import Network
 from flowturbine.core.solver.steady import SteadySolver
@@ -53,13 +54,18 @@ class ThermalSolver:
         self.max_outer = max_outer
         self.tol_q = tol_q          # 流量相对变化收敛判据
         self.tol_t = tol_t          # 节点温度变化判据 [K]
+        # 工质口径：气体用总温语义（源注入总温），液体用温度
+        self._is_gas = is_gas(Fluid(fluid_name, self.inlet_temperature,
+                                    self.reference_pressure))
 
     # ------------------------------------------------------------------ 主流程
     def solve(self) -> ThermalResults:
         """交替迭代直到流量场收敛。"""
-        # 元件平均温度初值：进口温度
+        # 元件平均温度初值：进口温度（源元件不参与变物性 fluid_map）
         t_bulk = {cid: self.inlet_temperature
-                  for cid in self.network.components}
+                  for cid in self.network.components
+                  if not getattr(self.network.components[cid],
+                                 "single_port", False)}
         prev_q: dict[str, float] = {}
         prev_t: dict[str, float] = {}
         hyd: dict | None = None
@@ -96,7 +102,12 @@ class ThermalSolver:
 
     # -------------------------------------------------------------- 温度场传播
     def _source_temperature(self, node_id: str) -> float:
-        """边界温度源：节点 props["temperature"] 优先，退回进口温度。"""
+        """边界温度源：压力源温度 > 节点 props["temperature"] > 进口温度。"""
+        ps = self.network.source_at(node_id, "PressureSource")
+        if ps is not None:
+            t = ps.source_temperature(self._is_gas)
+            if t is not None:
+                return float(t)
         props = self.network.nodes.get(node_id, {})
         t = props.get("temperature")
         return float(t) if t is not None else self.inlet_temperature
@@ -108,10 +119,12 @@ class ThermalSolver:
         确定后即可积分解算；目标节点收齐全部流入后定混合温度。
         """
         comps = self.network.components
-        # 按流量方向的有向边（源 -> 目标）
+        # 按流量方向的有向边（源 -> 目标）；源元件不构成流动边
         edge = {}
         incoming: dict[str, list[str]] = {n: [] for n in self.network.nodes}
         for cid, comp in comps.items():
+            if getattr(comp, "single_port", False):
+                continue
             q = hyd["components"][cid]["flow_rate"]
             src, dst = ((comp.upstream, comp.downstream) if q >= 0
                         else (comp.downstream, comp.upstream))
@@ -122,24 +135,53 @@ class ThermalSolver:
         acc: dict[str, list[float]] = {}   # 节点 -> [ΣṁcpT, Σṁcp]
         pending_in = {n: len(v) for n, v in incoming.items()}
 
-        # 初始温度源：净流出网络的边界节点（供气腔/总压源；无到达流
-        # 的滞止边界也播种，保持全零流网络可解）。排气（净流入）与
-        # 穿越型边界不播种——由到达流混合定温，排气温度如实显示。
+        # 流量源注入：作为节点虚拟流入，ṁ·cp·T_s 先行计入混合——
+        # 纯注入节点（无到达边）待混合数即 0，直接取注入温度
+        for comp in comps.values():
+            if not (getattr(comp, "single_port", False)
+                    and getattr(comp, "direction", None) == "inject"):
+                continue
+            s = comp.signed_injection(self._is_gas)
+            if s <= 0.0:
+                continue
+            t_s = comp.source_temperature(self._is_gas)
+            if t_s is None:
+                t_s = self._source_temperature(comp.upstream)
+            p_s = self.reference_pressure
+            m = s if self._is_gas else s * Fluid(
+                self.fluid_name, t_s, p_s).density
+            mdot_cp = m * self._cp(t_s, p_s)
+            a = acc.setdefault(comp.upstream, [0.0, 0.0])
+            a[0] += mdot_cp * t_s
+            a[1] += mdot_cp
+
+        # 初始温度源：净流出网络的边界节点（供气腔/总压边界/压力源；
+        # 无到达流的滞止边界也播种，保持全零流网络可解）。排气（净
+        # 流入）与穿越型边界不播种——由到达流混合定温，排气温度如实
+        # 显示。
         net_out: dict[str, float] = dict.fromkeys(self.network.nodes, 0.0)
         for cid, (src, dst, q) in edge.items():
             m = abs(q) * self._seed_density(cid, hyd)
             net_out[src] += m
             net_out[dst] -= m
         for nid, props in self.network.nodes.items():
+            ps = self.network.source_at(nid, "PressureSource")
             is_boundary = (props.get("pressure") is not None
-                           or props.get("total_pressure") is not None)
+                           or props.get("total_pressure") is not None
+                           or ps is not None)
             if is_boundary and (net_out[nid] > 0.0 or pending_in[nid] == 0):
                 node_t[nid] = self._source_temperature(nid)
+
+        # 纯注入节点（无到达边且非边界）：注入温度即节点温度
+        for nid, a in acc.items():
+            if nid not in node_t and pending_in[nid] == 0 and a[1] > 0.0:
+                node_t[nid] = a[0] / a[1]
 
         def comp_ready(cid: str) -> bool:
             return edge[cid][0] in node_t
 
-        ready = [cid for cid in comps if comp_ready(cid)]
+        flow_cids = [cid for cid in comps if cid in edge]
+        ready = [cid for cid in flow_cids if comp_ready(cid)]
         done: set[str] = set()
         thermal: dict[str, ElementThermal] = {}
 
@@ -179,11 +221,11 @@ class ThermalSolver:
             pending_in[dst] -= 1
             if pending_in[dst] == 0 and dst not in node_t:
                 node_t[dst] = a[0] / a[1] if a[1] > 0 else th.t_out
-                ready.extend(c for c in comps
+                ready.extend(c for c in flow_cids
                              if c not in done and comp_ready(c)
                              and c not in ready)
 
-        unresolved = set(comps) - done
+        unresolved = set(edge) - done
         if unresolved:
             stuck = sorted({edge[c][0] for c in unresolved})
             raise RuntimeError(

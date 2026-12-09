@@ -46,6 +46,9 @@ _UNITS = {
     "t_wall_outer": "℃", "t_gas_external": "℃",
     "h_external": "W/(m²·K)", "wall_thickness": "m",
     "wall_conductivity": "W/(m·K)", "nu_a": "-", "nu_b": "-", "nu_c": "-",
+    "mass_flow": "kg/s", "volume_flow": "m³/s", "pressure": "Pa",
+    "total_temperature": "℃", "temperature": "℃", "pressure_type": "-",
+    "direction": "-",
 }
 
 # 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）。
@@ -64,11 +67,14 @@ _STRING_CHOICES: dict[str, tuple[str, ...]] = {
     "friction_option": ("colebrook", "fixed"),
     "heat_bc": ("adiabatic", "heat_flux", "wall_inner", "wall_outer",
                 "external_gas"),
+    "direction": ("inject", "extract"),
+    "pressure_type": ("total", "static"),
 }
 
-# 以摄氏度显示/编辑、以开尔文存储的温度参数（界面 ℃ -> 存储 K）
+# 以摄氏度显示/编辑、以开尔文存储的温度参数（界面 ℃ -> 存储 K）。
+# total_temperature/temperature 为源元件注入温度（气体=总温口径）。
 _CELSIUS_PARAMS = {"wall_temperature", "t_wall_inner", "t_wall_outer",
-                   "t_gas_external"}
+                   "t_gas_external", "total_temperature", "temperature"}
 
 # 联合类型（float | None）参数的占位提示（按参数名定制，缺省为通用文案）
 _PLACEHOLDERS: dict[str, str] = {
@@ -87,6 +93,9 @@ _TOOLTIPS: dict[str, str] = {
     "friction_option": "colebrook = Colebrook-White 近似（层流 64/Re、"
                        "过渡线性插值、湍流 Swamee-Jain）；fixed = 湍流 "
                        "定值 f_turbulent（层流/过渡同 colebrook）。",
+    "direction": "inject = 向网络注入流量；extract = 从网络抽出流量。",
+    "pressure_type": "total = 绝对总压口径（滞止容器，FM 惯例）；"
+                     "static = 静压口径。",
 }
 
 # 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
@@ -105,6 +114,8 @@ _OPTIONAL_HINTS = {
     "t_wall_inner": "仅 BC2=wall_inner 需填写",
     "t_wall_outer": "仅 BC3=wall_outer 需填写",
     "t_gas_external": "仅 BC4=external_gas 需填写",
+    "total_temperature": "留空 = 用网络参考总温（气体总温口径）",
+    "temperature": "留空 = 用网络进口温度（液体）",
 }
 
 

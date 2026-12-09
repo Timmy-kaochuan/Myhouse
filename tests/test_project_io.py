@@ -100,7 +100,11 @@ class TestRoundTrip:
                 for name, param in inspect.signature(cls.__init__).parameters.items()
                 if name not in ("self", "component_id", "upstream", "downstream")}
             kwargs.update(overrides.get(cls.__name__, {}))
-            net0.add_component(cls(cls.__name__, "s", "r", **kwargs))
+            if getattr(cls, "single_port", False):
+                # 源元件（单端口）：仅连接一个节点
+                net0.add_component(cls(cls.__name__, "s", **kwargs))
+            else:
+                net0.add_component(cls(cls.__name__, "s", "r", **kwargs))
 
         path = str(tmp_path / "all_types.ftproj.json")
         save_project(net0, water, path)

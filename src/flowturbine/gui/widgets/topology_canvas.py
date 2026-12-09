@@ -68,6 +68,8 @@ _TYPE_COLORS = {
     "Reducer": "#EF6C00",
     "Entrance": "#EF6C00",
     "Exit": "#EF6C00",
+    "FlowSource": "#DB2777",
+    "PressureSource": "#9D174D",
 }
 _HIGHLIGHT = QColor("#FFB300")
 _EDGE = QColor("#263238")
@@ -88,8 +90,11 @@ def _node_tooltip(node_id: str, props: dict) -> str:
 
 def _comp_tooltip(comp) -> str:
     cls = type(comp)
-    lines = [f"{cls.__name__} {comp.component_id}",
-             f"{comp.upstream} -> {comp.downstream}"]
+    if getattr(comp, "single_port", False):
+        conn = f"{comp.upstream}（单端口源）"
+    else:
+        conn = f"{comp.upstream} -> {comp.downstream}"
+    lines = [f"{cls.__name__} {comp.component_id}", conn]
     aliases = _PARAM_ALIASES.get(cls.__name__, {})
     for pname in inspect_params(cls):
         value = getattr(comp, aliases.get(pname, pname), "?")
@@ -469,6 +474,125 @@ class ComponentItem(QGraphicsItem):
         return super().itemChange(change, value)
 
 
+class SourceItem(QGraphicsItem):
+    """源元件图元（单端口）：符号块挂靠节点上方，短管嘴连到节点。
+
+    作为 NodeItem 的子图元随节点拖动；选中/结果标注接口与
+    ComponentItem 一致（apply_selected_style/set_result），共用
+    _comp_items 字典参与结果上图与树/属性面板选中联动。FM 惯例：
+    符号方块内标字母（F=流量源，P=压力源），管嘴箭头表注入/抽出。
+    """
+
+    _BOX = 34.0   # 符号方块边长 [px]
+    _STUB = 16.0  # 管嘴长度 [px]
+
+    def __init__(self, canvas: "TopologyCanvas", comp, node_item: NodeItem):
+        super().__init__()
+        self.canvas = canvas
+        self.comp = comp
+        self.type_name = type(comp).__name__
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
+        self.setZValue(2)
+        self.setToolTip(_comp_tooltip(comp))
+        self._color = QColor(_TYPE_COLORS.get(self.type_name, "#37474F"))
+        self.label = QGraphicsSimpleTextItem(comp.component_id, self)
+        self.label.setBrush(QBrush(self._color))
+        self._result_text = QGraphicsSimpleTextItem(self)
+        font = self._result_text.font()
+        font.setPointSize(8)
+        self._result_text.setFont(font)
+        self._result_text.setBrush(QBrush(_BRAND))
+        self._result_text.hide()
+        # 流向箭头：流量源按 direction 画（注入指向节点/抽出指向符
+        # 号）；压力源流量由网络反算，不画箭头
+        self._arrow = None
+        if hasattr(comp, "direction"):
+            self._arrow = comp.direction == "inject"
+        self.setParentItem(node_item)
+        y0 = self._box_y0()
+        lw = self.label.boundingRect().width()
+        lh = self.label.boundingRect().height()
+        self.label.setPos(-lw / 2, y0 - lh - 3)
+        self._result_text.setPos(
+            self._BOX / 2 + 6,
+            y0 + self._BOX / 2 - self._result_text.boundingRect().height() / 2)
+
+    def _box_y0(self) -> float:
+        """方块上缘 y（局部坐标，原点=节点圆心，向上为负）。"""
+        return -(_RADIUS + self._STUB + self._BOX)
+
+    def apply_selected_style(self, selected: bool) -> None:
+        color = (_HIGHLIGHT if selected else self._color)
+        self.label.setBrush(QBrush(color))
+        self.update()
+
+    def set_result(self, mass_flow: float | None,
+                   pressure_drop: float | None, reverse: bool = False) -> None:
+        """挂/清除 ṁ 结果标注（源无元件压降，Δp 不展示）。"""
+        if pressure_drop == 0:
+            pressure_drop = None
+        if mass_flow is None and pressure_drop is None:
+            self._result_text.hide()
+            self.update()
+            return
+        parts = []
+        if mass_flow is not None:
+            m = abs(mass_flow)
+            parts.append(f"ṁ {m:.3g} kg/s" if m >= 0.1
+                         else f"ṁ {m * 1e3:.3g} g/s")
+        self._result_text.setText("  ".join(parts))
+        self._result_text.show()
+        self.update()
+
+    def _pen(self, color: QColor, width: float) -> QPen:
+        pen = QPen(color, width, Qt.PenStyle.DashLine if self.isSelected()
+                   else Qt.PenStyle.SolidLine)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        return pen
+
+    def boundingRect(self) -> QRectF:
+        y0 = self._box_y0()
+        return QRectF(-self._BOX / 2 - 6, y0 - 22,
+                      self._BOX + 90, self._BOX + self._STUB + _RADIUS + 30)
+
+    def shape(self) -> QPainterPath:
+        y0 = self._box_y0()
+        path = QPainterPath()
+        path.addRect(QRectF(-self._BOX / 2 - 4, y0 - 4, self._BOX + 8,
+                            self._BOX + self._STUB + _RADIUS + 8))
+        return path
+
+    def paint(self, painter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = (_HIGHLIGHT if self.isSelected() else self._color)
+        y0 = self._box_y0()
+        # 管嘴：节点圆缘 -> 方块底边
+        painter.setPen(self._pen(color, 2.2))
+        painter.drawLine(QPointF(0, -_RADIUS), QPointF(0, y0 + self._BOX))
+        if self._arrow is not None:
+            ay = -_RADIUS - self._STUB / 2.0
+            d = 4.5 if self._arrow else -4.5
+            painter.setBrush(QBrush(color))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPolygon(QPolygonF([
+                QPointF(0, ay + d), QPointF(-4, ay), QPointF(4, ay)]))
+        # 符号方块 + 字母（F/P）
+        painter.setPen(self._pen(color, 1.6))
+        painter.setBrush(QBrush(QColor("#FFFFFF")))
+        painter.drawRect(QRectF(-self._BOX / 2, y0, self._BOX, self._BOX))
+        letter = {"FlowSource": "F", "PressureSource": "P"}.get(
+            self.type_name, "S")
+        painter.drawText(QRectF(-self._BOX / 2, y0, self._BOX, self._BOX),
+                         Qt.AlignmentFlag.AlignCenter, letter)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.apply_selected_style(bool(value))
+            if value:
+                self.canvas.on_item_selected("component", self.comp.component_id)
+        return super().itemChange(change, value)
+
+
 class TopologyCanvas(QGraphicsView):
     """拓扑视图：监听文档变更全量重建，处理画布交互。"""
 
@@ -513,6 +637,11 @@ class TopologyCanvas(QGraphicsView):
             self._scene.addItem(item)
             self._node_items[nid] = item
         for comp in net.components.values():
+            if getattr(comp, "single_port", False):
+                # 源元件（单端口）：符号挂靠节点，作子图元随节点拖动
+                item = SourceItem(self, comp, self._node_items[comp.upstream])
+                self._comp_items[comp.component_id] = item
+                continue
             up = self._node_items[comp.upstream]
             down = self._node_items[comp.downstream]
             item = ComponentItem(self, comp, up, down)
