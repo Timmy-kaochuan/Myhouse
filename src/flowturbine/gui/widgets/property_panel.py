@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 import types
 
-from PySide6.QtCore import QSettings, QTimer, Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -151,7 +151,7 @@ def _make_editor(default: object, annotation: object,
 
 
 class PropertyPanel(QWidget):
-    """属性面板：显示并编辑当前选中对象，应用修改后发出 modified。"""
+    """属性面板：显示并编辑当前选中对象；修改自动保存，无需应用按钮。"""
 
     modified = Signal()
 
@@ -160,21 +160,16 @@ class PropertyPanel(QWidget):
         self._doc = doc
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(4, 4, 4, 4)
-        self._auto_applying = False
-        # 常驻头行：自动应用开关（_clear 只清头行之后的页面内容）。
-        # 状态经 QSettings 持久化，重启后保持。
-        self._auto_chk = QCheckBox("修改后自动应用")
-        self._auto_chk.setToolTip(
-            "勾选后，属性输入完成时（回车/焦点离开/下拉或勾选变化）"
-            "自动生效，无需点击“应用修改”；\n校验失败时不自动应用，"
-            "点击按钮可查看具体错误。设置随应用记忆。")
-        self._auto_chk.setChecked(
-            QSettings("FlowTurbine", "FlowTurbine")
-            .value("property/auto_apply", False, bool))
-        self._auto_chk.toggled.connect(self._on_auto_apply_toggled)
+        # 常驻头行：校验错误提示行（_clear 只清头行之后的页面内容）。
+        # 修改自动保存始终开启：输入完成（回车/焦点离开/下拉或勾选变化）
+        # 即生效，校验失败时在此提示、修改保持未生效。
+        self._hint = QLabel("")
+        self._hint.setStyleSheet("color: #b3261e;")
+        self._hint.setWordWrap(True)
+        self._hint.hide()
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 2)
-        header.addWidget(self._auto_chk)
+        header.addWidget(self._hint)
         header.addStretch(1)
         self._layout.addLayout(header)
         self._fixed_rows = 1  # 头行占的布局项数（_clear 保留）
@@ -188,6 +183,7 @@ class PropertyPanel(QWidget):
         self._mode = None
         self._pending = False
         self._param_radios = {}
+        self._hint.hide()
         # 保留常驻头行（自动应用开关），只清页面内容
         while self._layout.count() > self._fixed_rows:
             self._discard_item(self._layout.takeAt(self._fixed_rows))
@@ -195,8 +191,8 @@ class PropertyPanel(QWidget):
     def _discard_item(self, item) -> None:
         """递归销毁布局项。
 
-        嵌套布局（如元件页的按钮行）不递归删除的话，其中的按钮会
-        留在面板上：每次重建都会多出一组“应用修改”，概览页也能看到。
+        嵌套布局不递归删除的话，其中的控件会留在面板上：每次重建都会
+        多出一组控件，概览页也能看到。
         """
         w = item.widget()
         if w is not None:
@@ -221,10 +217,9 @@ class PropertyPanel(QWidget):
         为用户编辑。只有真正改动过，保存/求解前才自动提交，避免重建
         元件并把未变化的结果误判为失效。
 
-        同时把“提交型”信号接到自动应用：QLineEdit/QDoubleSpinBox 用
+        同时把“提交型”信号接到自动保存：QLineEdit/QDoubleSpinBox 用
         editingFinished（回车/焦点离开——避免输入中途按半截值提交），
-        QComboBox/QCheckBox 的变化本身就是完整值，直接触发。开关关闭
-        时 _schedule_auto_apply 直接返回，无副作用。
+        QComboBox/QCheckBox 的变化本身就是完整值，直接触发。
         """
         self._mode = mode
         self._pending = False
@@ -246,48 +241,37 @@ class PropertyPanel(QWidget):
         self._pending = True
 
     def _schedule_auto_apply(self, *_args) -> None:
-        """提交型信号触发的自动应用（开关“修改后自动应用”开启时）。
+        """提交型信号触发的自动保存。
 
         经事件循环队列化执行：不在控件信号调用栈内改网络，同一交互
         中多个控件先后触发只提交一次。
         """
-        if not (self._auto_chk.isChecked() and self._pending):
+        if not self._pending:
             return
         QTimer.singleShot(0, self._run_auto_apply)
 
     def _run_auto_apply(self) -> None:
-        """执行自动应用：不重建表单、校验失败静默（保持未应用）。"""
-        if not (self._auto_chk.isChecked() and self._pending):
+        """执行自动保存：不重建表单，控件与焦点保持不被打断。"""
+        if not self._pending:
             return
-        self._auto_applying = True
-        try:
-            self.apply_pending(rebuild=False)
-        finally:
-            self._auto_applying = False
-
-    def _on_auto_apply_toggled(self, on: bool) -> None:
-        """开关状态持久化；开启时立即提交当前页已有的未应用输入。"""
-        QSettings("FlowTurbine", "FlowTurbine").setValue(
-            "property/auto_apply", bool(on))
-        if on:
-            self._schedule_auto_apply()
+        if self.apply_pending(rebuild=False):
+            self._hint.hide()
 
     def _form_warning(self, title: str, text: str) -> None:
-        """表单校验弹窗：自动应用路径静默（点“应用修改”可查看错误）。"""
-        if self._auto_applying:
-            return
-        QMessageBox.warning(self, title, text)
+        """表单校验提示：显示在面板头部提示行（不打断输入）。"""
+        self._hint.setText(f"{title}：{text}")
+        self._hint.show()
 
     def has_pending_changes(self) -> bool:
-        """当前属性页是否有尚未点击“应用修改”的输入。"""
+        """当前属性页是否有尚未生效的输入。"""
         return bool(getattr(self, "_pending", False))
 
     def apply_pending(self, rebuild: bool = True) -> bool:
-        """保存/求解前自动提交未应用的表单；无改动时不做任何事。
+        """保存/求解前自动提交未生效的表单；无改动时不做任何事。
 
-        rebuild=False 供“修改后自动应用”使用：提交成功后不重建表单
+        rebuild=False 供修改自动保存使用：提交成功后不重建表单
         （控件保持存活，焦点与进行中的交互不被打断）；校验失败时保持
-        pending，点“应用修改”按钮可看到具体错误。
+        pending，错误显示在面板头部提示行。
         返回 False 表示输入校验失败，调用方应中止保存或求解。
         """
         if not self.has_pending_changes():
@@ -369,11 +353,8 @@ class PropertyPanel(QWidget):
                       "总压边界与静压边界二选一（同时填写时静压优先）；"
                       "总温边界作进口总温（单一总温源时生效）。")
         note.setWordWrap(True)
-        btn = QPushButton("应用修改")
-        btn.clicked.connect(lambda: self._apply_node())
         self._layout.addWidget(box)
         self._layout.addWidget(note)
-        self._layout.addWidget(btn)
         self._add_stretch()
         self._begin_form("node", (
             self._edit_node_id, self._edit_pressure, self._edit_p0,
@@ -463,7 +444,7 @@ class PropertyPanel(QWidget):
                 widget.setText(str(current))
             elif isinstance(widget, QLineEdit) and current is not None:
                 # float|None 可选参数：用户显式设置过的值必须回填，
-                # 否则“应用修改”后看似被清空，再应用还会丢失。
+                # 否则提交后看似被清空，再提交还会丢失。
                 # fd/heat_perimeter 这类自动估算值例外：继续留空，
                 # 仅在占位文字中显示当前自动值，保证几何变化后可重算。
                 explicit_attr = _AUTO_OPTIONAL.get(name)
@@ -508,21 +489,16 @@ class PropertyPanel(QWidget):
         note = QLabel("修改连接（上下游节点）会自动创建未注册的节点。\n"
                       "参数前的圆点：勾选哪些，复制到同类元件时就复制哪些。")
         note.setWordWrap(True)
-        btn = QPushButton("应用修改")
-        btn.clicked.connect(lambda: self._apply_component())
         btn_copy = QPushButton("参数复制到同类元件")
         btn_copy.setToolTip(
             "将勾选的参数覆盖应用到所有同类型元件\n"
             "（ID 与上下游连接不复制；自动估算值不会被复制成硬编码）。")
         btn_copy.clicked.connect(self._copy_params_to_same_type)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(btn)
-        btn_row.addWidget(btn_copy)
         self._layout.addWidget(box)
         self._layout.addWidget(rot_box)
         self._layout.addWidget(rot_note)
         self._layout.addWidget(note)
-        self._layout.addLayout(btn_row)
+        self._layout.addWidget(btn_copy)
         self._add_stretch()
         editors = [self._edit_comp_id, self._edit_up, self._edit_down,
                    self._edit_r_in, self._edit_r_out, self._edit_cor]
@@ -533,7 +509,7 @@ class PropertyPanel(QWidget):
         """参数标签 + 复制选择圆点：勾选哪些参数，复制时就复制哪些。
 
         默认全不选——由用户点选需要复制的参数；勾选状态按
-        （元件类型, 参数名）记忆，面板重建（应用修改）后自动恢复。
+        （元件类型, 参数名）记忆，面板重建后自动恢复。
         """
         radio = QRadioButton()
         radio.setAutoExclusive(False)  # 圆点样式但允许多选
@@ -710,11 +686,8 @@ class PropertyPanel(QWidget):
                       "转速启用后，填写了内/外半径的元件计入离心增压，"
                       "管道/肋化通道计入科氏力摩擦乘子。")
         note.setWordWrap(True)
-        btn = QPushButton("应用修改")
-        btn.clicked.connect(lambda: self._apply_fluid())
         self._layout.addWidget(box)
         self._layout.addWidget(note)
-        self._layout.addWidget(btn)
         self._add_stretch()
         self._begin_form("fluid", (
             self._edit_fluid_name, self._edit_fluid_temp, self._edit_rpm))

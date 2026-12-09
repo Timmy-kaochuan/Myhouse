@@ -453,7 +453,7 @@ class MainWindow(QMainWindow):
 
     def _confirm_discard(self) -> bool:
         """有未保存修改时询问用户；返回是否可以继续（丢弃/已保存）。"""
-        # 输入框里尚未点“应用修改”的内容也是修改：先尝试提交，
+        # 输入框里尚未生效的内容也是修改：先尝试提交，
         # 否则新建/打开工程会把这些输入静默丢弃。
         if not self._commit_property_edits():
             return False
@@ -495,16 +495,17 @@ class MainWindow(QMainWindow):
         self._canvas.fit_all()
 
     def _commit_property_edits(self) -> bool:
-        """保存/求解前自动应用属性页尚未提交的输入。
+        """保存/求解前自动提交属性页尚未生效的输入。
 
-        用户常在输入框填了壁温/边界后直接保存；若仍要求手动点
-        “应用修改”，界面上能看到值而 JSON 中仍是旧值（如 null）。
+        兜底路径：正常情况下修改在输入完成时即已自动保存（无需按钮）；
+        此处处理校验失败后遗留的未生效输入，避免界面上能看到值而
+        JSON 中仍是旧值（如 null）。
         """
         if not self._property.has_pending_changes():
             return True
         if self._property.apply_pending():
             self.statusBar().showMessage(
-                "已自动应用属性面板中尚未提交的修改。", 4000)
+                "已提交属性面板中尚未生效的修改。", 4000)
             return True
         return False
 

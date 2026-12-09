@@ -302,7 +302,7 @@ def test_copy_params_to_same_type(window, monkeypatch):
 
     window._property.show_component("RC1")
     wall = window._property._param_editors["wall_temperature"][0]
-    wall.setText("676.85")  # 界面单位 ℃（= 950 K），未点“应用修改”
+    wall.setText("676.85")  # 界面单位 ℃（= 950 K），仅输入未点任何按钮
     for radio in window._property._param_radios.values():  # 默认全不选
         radio.setChecked(True)
     monkeypatch.setattr(
@@ -420,11 +420,11 @@ def test_copy_params_no_other_same_type(window, monkeypatch):
 
 # ---------------------------------------- 拖动保留结果 + 结果档案
 
-def test_no_duplicate_apply_buttons(window):
-    """反复切换元件页/概览页不残留旧的“应用修改”按钮。
+def test_no_apply_button_and_no_residue(window):
+    """“应用修改”按钮已移除（修改自动保存）；切换页面控件不残留。
 
-    元件页按钮行是嵌套布局：面板清理若不递归销毁，每次重建都会
-    多出一组按钮（回归：概览页出现两个“应用修改”）。
+    元件页曾用嵌套布局容纳按钮行：面板清理若不递归销毁，每次重建
+    都会多出一组控件——以“参数复制到同类元件”按钮为探针。
     """
     from PySide6.QtWidgets import QAbstractButton, QApplication
 
@@ -435,19 +435,21 @@ def test_no_duplicate_apply_buttons(window):
     net.add_node("B")
     net.add_component(Pipe("P1", "A", "B", length=1.0, diameter=0.02))
 
-    def apply_buttons():
+    def buttons_with_text(text):
         return [b for b in window._property.findChildren(QAbstractButton)
-                if b.text() == "应用修改"
+                if b.text() == text
                 and b.isVisibleTo(window._property)]
 
     window._property.show_component("P1")
     window._property.show_component("P1")
     window._property.show_overview()
     QApplication.processEvents()
-    assert apply_buttons() == []  # 概览页不残留任何“应用修改”
+    assert buttons_with_text("应用修改") == []           # 按钮已移除
+    assert buttons_with_text("参数复制到同类元件") == []  # 概览页不残留
     window._property.show_component("P1")
     QApplication.processEvents()
-    assert len(apply_buttons()) == 1  # 元件页有且只有一组
+    assert buttons_with_text("应用修改") == []           # 自动保存：无按钮
+    assert len(buttons_with_text("参数复制到同类元件")) == 1  # 有且只有一组
 
 
 def test_ui_units_bar_and_celsius(window):
@@ -666,30 +668,12 @@ def test_lock_persist_roundtrip(window, tmp_path):
     assert net2.nodes["A"]["x"] == 10.0
 
 
-# ------------------------------------------------------------ 修改后自动应用
-
-def _enable_auto_apply(prop):
-    """打开“修改后自动应用”开关（先归零保证从已知状态开始）。"""
-    from PySide6.QtCore import QSettings
-
-    QSettings("FlowTurbine", "FlowTurbine").remove("property/auto_apply")
-    chk = prop._auto_chk
-    chk.setChecked(False)
-    chk.setChecked(True)
-    return chk
-
-
-def _disable_auto_apply(chk) -> None:
-    from PySide6.QtCore import QSettings
-
-    chk.setChecked(False)
-    QSettings("FlowTurbine", "FlowTurbine").remove("property/auto_apply")
-
+# ------------------------------------------------------------ 修改自动保存
 
 def test_auto_apply_component_param(window, qapp):
-    """开启自动应用：微调框输入完成（回车/焦点离开）即生效，无需点按钮。
+    """微调框输入完成（回车/焦点离开）即生效，无需任何按钮。
 
-    自动应用不重建表单：控件保持存活（焦点/交互不被打断），仅刷新标题。
+    自动保存不重建表单：控件保持存活（焦点/交互不被打断），仅刷新标题。
     """
     from flowturbine.core.components import Pipe
 
@@ -699,20 +683,16 @@ def test_auto_apply_component_param(window, qapp):
     net.add_component(Pipe("P1", "A", "B", length=3.0, diameter=0.02))
     window._property.show_component("P1")
     prop = window._property
-    chk = _enable_auto_apply(prop)
-    try:
-        length = prop._param_editors["length"][0]
-        length.setValue(5.0)              # 改值 -> 标记未应用
-        assert prop.has_pending_changes()
-        assert net.components["P1"].length == pytest.approx(3.0)
-        length.editingFinished.emit()     # 模拟回车/焦点离开
-        qapp.processEvents()              # 队列化的自动应用执行
-        assert net.components["P1"].length == pytest.approx(5.0)
-        assert not prop.has_pending_changes()
-        assert prop._param_editors["length"][0] is length  # 表单未重建
-        assert prop._box.title() == "Pipe P1"
-    finally:
-        _disable_auto_apply(chk)
+    length = prop._param_editors["length"][0]
+    length.setValue(5.0)              # 改值 -> 标记未生效
+    assert prop.has_pending_changes()
+    assert net.components["P1"].length == pytest.approx(3.0)
+    length.editingFinished.emit()     # 模拟回车/焦点离开
+    qapp.processEvents()              # 队列化的自动保存执行
+    assert net.components["P1"].length == pytest.approx(5.0)
+    assert not prop.has_pending_changes()
+    assert prop._param_editors["length"][0] is length  # 表单未重建
+    assert prop._box.title() == "Pipe P1"
 
 
 def test_auto_apply_wall_temperature_line_edit(window, qapp):
@@ -726,22 +706,16 @@ def test_auto_apply_wall_temperature_line_edit(window, qapp):
     net.add_component(RibbedChannel("RC1", "A", "B", **kw))
     window._property.show_component("RC1")
     prop = window._property
-    chk = _enable_auto_apply(prop)
-    try:
-        wall = prop._param_editors["wall_temperature"][0]
-        wall.setText("676.85")            # ℃（= 950 K）
-        wall.editingFinished.emit()
-        qapp.processEvents()
-        assert net.components["RC1"].wall_temperature == pytest.approx(950.0)
-        assert not prop.has_pending_changes()
-    finally:
-        _disable_auto_apply(chk)
+    wall = prop._param_editors["wall_temperature"][0]
+    wall.setText("676.85")            # ℃（= 950 K）
+    wall.editingFinished.emit()
+    qapp.processEvents()
+    assert net.components["RC1"].wall_temperature == pytest.approx(950.0)
+    assert not prop.has_pending_changes()
 
 
-def test_auto_apply_invalid_input_stays_pending(window, qapp, monkeypatch):
-    """自动应用校验失败：静默保持未应用（无弹窗），点按钮才提示。"""
-    from PySide6.QtWidgets import QMessageBox
-
+def test_auto_apply_invalid_input_shows_hint(window, qapp):
+    """自动保存校验失败：无模态弹窗，错误显示在头部提示行；修正后消失。"""
     from flowturbine.core.components import RibbedChannel
 
     net = window._doc.network
@@ -752,65 +726,35 @@ def test_auto_apply_invalid_input_stays_pending(window, qapp, monkeypatch):
                                     **kw))
     window._property.show_component("RC1")
     prop = window._property
-    chk = _enable_auto_apply(prop)
-    shown = []
-    monkeypatch.setattr(
-        "flowturbine.gui.widgets.property_panel.QMessageBox.warning",
-        lambda *a, **k: shown.append(True))
-    try:
-        wall = prop._param_editors["wall_temperature"][0]
-        wall.setText("abc")               # 非法数值
-        wall.editingFinished.emit()
-        qapp.processEvents()
-        # 未生效、无弹窗、保持未应用（用户点按钮可查看错误）
-        assert net.components["RC1"].wall_temperature == pytest.approx(950.0)
-        assert prop.has_pending_changes()
-        assert not shown
-        prop._apply_component()           # 手动应用：弹出校验错误
-        assert shown
-        assert prop.has_pending_changes()
-    finally:
-        _disable_auto_apply(chk)
+    wall = prop._param_editors["wall_temperature"][0]
+    wall.setText("abc")               # 非法数值
+    wall.editingFinished.emit()
+    qapp.processEvents()
+    # 未生效、保持未生效；头部提示行显示错误
+    # （窗口未 show，用 isVisibleTo 判定"加入窗口后会显示"）
+    assert net.components["RC1"].wall_temperature == pytest.approx(950.0)
+    assert prop.has_pending_changes()
+    assert prop._hint.isVisibleTo(prop)
+    assert prop._hint.text()
+    # 修正后再次提交成功：值写入、提示行隐藏
+    wall.setText("676.85")            # ℃（= 950 K）
+    wall.editingFinished.emit()
+    qapp.processEvents()
+    assert net.components["RC1"].wall_temperature == pytest.approx(950.0)
+    assert not prop.has_pending_changes()
+    assert not prop._hint.isVisibleTo(prop)
 
 
 def test_auto_apply_node_boundary(window, qapp):
-    """节点页同样自动应用：静压边界输入完成即写入网络。"""
+    """节点页同样自动保存：静压边界输入完成即写入网络。"""
     net = window._doc.network
     net.add_node("A", pressure=300000)
     net.add_node("B")
     window._property.show_node("B")
     prop = window._property
-    chk = _enable_auto_apply(prop)
-    try:
-        prop._edit_pressure.setText("2.5")   # bar
-        prop._edit_pressure.editingFinished.emit()
-        qapp.processEvents()
-        assert net.nodes["B"]["pressure"] == pytest.approx(2.5e5)
-        assert not prop.has_pending_changes()
-        assert prop._box.title() == "节点 B"   # 表单未重建
-    finally:
-        _disable_auto_apply(chk)
-
-
-def test_auto_apply_setting_persisted(qapp):
-    """开关状态经 QSettings 持久化：新面板实例（重启）保持上次选择。"""
-    from PySide6.QtCore import QSettings
-
-    from flowturbine.gui.document import ProjectDocument
-    from flowturbine.gui.widgets.property_panel import PropertyPanel
-
-    QSettings("FlowTurbine", "FlowTurbine").remove("property/auto_apply")
-    panel = PropertyPanel(ProjectDocument())
-    chk = panel._auto_chk
-    assert not chk.isChecked()             # 默认关闭
-    try:
-        chk.setChecked(True)
-        assert QSettings("FlowTurbine", "FlowTurbine").value(
-            "property/auto_apply", False, bool)
-        panel2 = PropertyPanel(ProjectDocument())
-        assert panel2._auto_chk.isChecked()  # 新实例读到持久化状态
-        panel2._auto_chk.setChecked(False)
-        assert not QSettings("FlowTurbine", "FlowTurbine").value(
-            "property/auto_apply", False, bool)
-    finally:
-        _disable_auto_apply(chk)
+    prop._edit_pressure.setText("2.5")   # bar
+    prop._edit_pressure.editingFinished.emit()
+    qapp.processEvents()
+    assert net.nodes["B"]["pressure"] == pytest.approx(2.5e5)
+    assert not prop.has_pending_changes()
+    assert prop._box.title() == "节点 B"   # 表单未重建
