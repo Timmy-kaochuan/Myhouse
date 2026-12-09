@@ -26,6 +26,7 @@ from flowturbine.core.components import (
     Elbow,
     Entrance,
     Exit,
+    InternalDuct,
     Orifice,
     Pipe,
     Pump,
@@ -43,8 +44,8 @@ _VERSION = 1
 # 类型名 -> 组件类（注册表：新增可序列化元件在此登记）
 COMPONENT_TYPES: dict[str, type] = {
     cls.__name__: cls
-    for cls in (Pipe, RibbedChannel, Valve, Pump, Orifice, Elbow, Tee,
-                Reducer, Entrance, Exit)
+    for cls in (Pipe, RibbedChannel, InternalDuct, Valve, Pump, Orifice,
+                Elbow, Tee, Reducer, Entrance, Exit)
 }
 
 # 构造参数名 -> 对象属性名（仅当二者不同时需要登记）
@@ -124,6 +125,11 @@ def save_project(network: Network, fluid: Fluid, path: str,
                          ("r_in", "r_out", "coriolis_k")
                          if getattr(comp, k, None) is not None},
         })
+        # 元件自定义进阶数据（内部导管扇区/沿程表/固体层/旋转增强系数）
+        if hasattr(comp, "extra_state"):
+            extra = comp.extra_state()
+            if extra:
+                data["components"][-1]["extra"] = extra
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
@@ -173,6 +179,9 @@ def load_project_with_results(
                 setattr(comp, flag, bool(explicit.get(name, True)))
         for key, value in item.get("rotation", {}).items():
             setattr(comp, key, value)
+        extra = item.get("extra")
+        if extra and hasattr(comp, "apply_extra_state"):
+            comp.apply_extra_state(extra)
     net.rpm = float(data.get("rpm", 0.0))
     return net, fluid, data.get("results"), _parse_history(data)
 

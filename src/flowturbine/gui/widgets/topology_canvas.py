@@ -45,6 +45,7 @@ _REVERSE = QColor("#DC2626")  # 倒灌：负流量标注与箭头提示
 _GLYPH_EXTENT = {
     "Pipe": (0, 0),
     "RibbedChannel": (18, 7),
+    "InternalDuct": (18, 7),
     "Valve": (16, 8),
     "Pump": (18, 18),
     "Orifice": (6, 9),
@@ -58,6 +59,7 @@ _GLYPH_EXTENT = {
 _TYPE_COLORS = {
     "Pipe": "#37474F",
     "RibbedChannel": "#00838F",
+    "InternalDuct": "#00695C",
     "Valve": "#1565C0",
     "Pump": "#C62828",
     "Orifice": "#6A1B9A",
@@ -376,6 +378,12 @@ class ComponentItem(QGraphicsItem):
             painter.drawRoundedRect(QRectF(-18, -7, 36, 14), 3, 3)
             for x in (-12, -6, 0, 6, 12):
                 painter.drawLine(QPointF(x, -4), QPointF(x, 4))
+        elif t == "InternalDuct":
+            # 内部导管：双壁矩形（壁面导热 + 管内流动）
+            painter.setBrush(QBrush(QColor("white")))
+            painter.drawRoundedRect(QRectF(-18, -7, 36, 14), 3, 3)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(-18, -3, 36, 6), 2, 2)
         elif t == "Valve":
             # 阀门：蝶阀对三角
             painter.setBrush(QBrush(color))

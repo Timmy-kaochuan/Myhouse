@@ -41,9 +41,16 @@ _UNITS = {
     "hydraulic_diameter": "m", "flow_area": "m²", "eD": "-", "pe": "-",
     "aspect": "-", "n_ribbed_walls": "个", "wall_temperature": "℃",
     "heat_perimeter": "m", "correlation": "-",
+    "f_turbulent": "-", "n_internal": "个", "rotation_radius": "m",
+    "rotation_angle": "°", "heat_flux": "W/m²", "t_wall_inner": "℃",
+    "t_wall_outer": "℃", "t_gas_external": "℃",
+    "h_external": "W/(m²·K)", "wall_thickness": "m",
+    "wall_conductivity": "W/(m·K)", "nu_a": "-", "nu_b": "-", "nu_c": "-",
 }
 
-# 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）
+# 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）。
+# 注意：键只按参数名匹配，勿加各元件共名参数（如 flow_area），否则
+# 会改变其他元件的占位值并破坏占位几何 lint。
 _REQUIRED_DEFAULTS: dict[str, float] = {
     "length": 1.0, "diameter": 0.05, "roughness": 4.6e-5, "kv": 10.0,
     "shutoff_head": 20.0, "rated_flow": 1e-3, "rated_head": 15.0,
@@ -54,7 +61,14 @@ _REQUIRED_DEFAULTS: dict[str, float] = {
 # correlation 不在此列：它是动态注册库（支持自定义组），开放输入。
 _STRING_CHOICES: dict[str, tuple[str, ...]] = {
     "model": ("flowmaster", "textbook"),
+    "friction_option": ("colebrook", "fixed"),
+    "heat_bc": ("adiabatic", "heat_flux", "wall_inner", "wall_outer",
+                "external_gas"),
 }
+
+# 以摄氏度显示/编辑、以开尔文存储的温度参数（界面 ℃ -> 存储 K）
+_CELSIUS_PARAMS = {"wall_temperature", "t_wall_inner", "t_wall_outer",
+                   "t_gas_external"}
 
 # 联合类型（float | None）参数的占位提示（按参数名定制，缺省为通用文案）
 _PLACEHOLDERS: dict[str, str] = {
@@ -66,6 +80,13 @@ _TOOLTIPS: dict[str, str] = {
     "K": "已知损失系数，供厂家数据/实验只给 K 时使用。Flowmaster 的 "
          "Cd Discrete Loss 面板只有 Cd 输入，其报告中的 Loss "
          "Coefficient 是后处理反算量，不是输入；留空即按 Cd 驱动。",
+    "heat_bc": "热边界类型（FM 25-782~789）：0 绝热 / 1 壁面热流 "
+               "heat_flux / 2 内壁温 t_wall_inner / 3 外壁温 "
+               "t_wall_outer / 4 外气温 t_gas_external + 外换热系数 "
+               "h_external。固体层按壁厚+导热串联导热。",
+    "friction_option": "colebrook = Colebrook-White 近似（层流 64/Re、"
+                       "过渡线性插值、湍流 Swamee-Jain）；fixed = 湍流 "
+                       "定值 f_turbulent（层流/过渡同 colebrook）。",
 }
 
 # 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
@@ -81,6 +102,9 @@ _OPTIONAL_HINTS = {
     "heat_perimeter": "留空 = 按截面自动计算",
     "fd": "留空 = 自动估算",
     "angle": "留空 = 骤缩（无锥角）",
+    "t_wall_inner": "仅 BC2=wall_inner 需填写",
+    "t_wall_outer": "仅 BC3=wall_outer 需填写",
+    "t_gas_external": "仅 BC4=external_gas 需填写",
 }
 
 
@@ -137,6 +161,8 @@ def _make_editor(default: object, annotation: object,
         if default is not inspect.Parameter.empty and default is not None:
             idx = combo.findText(str(default))
             combo.setCurrentIndex(max(idx, 0))
+        if name in _TOOLTIPS:
+            combo.setToolTip(_TOOLTIPS[name])
         return combo, combo.currentText
     if annotation is bool:
         box = QCheckBox()
@@ -467,7 +493,7 @@ class PropertyPanel(QWidget):
                         comp, explicit_attr, False):
                     widget.setPlaceholderText(
                         f"留空 = 自动（当前 {float(current):.6g}）")
-                elif name == "wall_temperature":  # 界面用 ℃，存储为 K
+                elif name in _CELSIUS_PARAMS:  # 界面用 ℃，存储为 K
                     widget.setText(f"{k_to_c(float(current)):.6g}")
                 else:
                     widget.setText(f"{float(current):.6g}")
@@ -559,7 +585,7 @@ class PropertyPanel(QWidget):
         try:
             for name, (_w, getter) in self._param_editors.items():
                 value = getter()
-                if name == "wall_temperature" and value is not None:
+                if name in _CELSIUS_PARAMS and value is not None:
                     value = c_to_k(value)  # 界面 ℃ -> 存储 K
                 params[name] = value
         except ValueError:

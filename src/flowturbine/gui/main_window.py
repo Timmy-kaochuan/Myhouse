@@ -50,6 +50,7 @@ _FILE_FILTER = "FlowTurbine 工程 (*.json)"
 _COMPONENT_ACTIONS = [
     ("Pipe", "添加管道(&P)", "P"),
     ("RibbedChannel", "添加冷却通道(&C)", "RC"),
+    ("InternalDuct", "添加内部导管(&D)", "D"),
     ("Valve", "添加阀门(&V)", "V"),
     ("Pump", "添加泵(&U)", "PU"),
     ("Orifice", "添加气膜孔/孔板(&O)", "F"),

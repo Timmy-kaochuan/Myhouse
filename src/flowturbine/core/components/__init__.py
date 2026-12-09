@@ -1,6 +1,7 @@
 """管网元件库：管道、阀门、泵、管件等。"""
 
 from flowturbine.core.components.base import Component
+from flowturbine.core.components.duct import InternalDuct
 from flowturbine.core.components.fittings import (
     Elbow,
     Entrance,
@@ -21,6 +22,7 @@ __all__ = [
     "Entrance",
     "Exit",
     "Fitting",
+    "InternalDuct",
     "Orifice",
     "Pipe",
     "Pump",

@@ -150,7 +150,14 @@ class ThermalSolver:
             t_in = node_t[src]
             p_eval = self._comp_pressure(cid, hyd)
 
-            if getattr(comp, "wall_temperature", None) is None:
+            if hasattr(comp, "march_hydraulic"):
+                # 内部导管：FM 口径能量行进（当地物性）。FM dry node
+                # 语义：节点温度即总温，t_out 为出口总温供节点混合。
+                p_in = hyd["node_pressures"][src]
+                th = comp.march_thermal(
+                    q, t_in, p_in, self.fluid_name,
+                    mdot=self._mass_flow(cid, q, t_in, hyd))
+            elif getattr(comp, "wall_temperature", None) is None:
                 # 非换热元件：温度直通（h/nu/re 无定义，输出 None）
                 th = ElementThermal(
                     component_id=cid, t_in=t_in, t_out=t_in, t_bulk=t_in,

@@ -72,13 +72,14 @@ def lint_network(network) -> list[dict]:
                        + "（仅单一总温源参与换热求解）"})
 
     for comp in comps.values():
-        if type(comp).__name__ == "RibbedChannel":
+        if type(comp).__name__ in ("RibbedChannel", "InternalDuct"):
             dh = getattr(comp, "hydraulic_diameter", None)
             area = getattr(comp, "flow_area", None)
             if dh == 1.0 and area == 1.0:
                 issues.append({
                     "level": "warning", "kind": "placeholder_geometry",
                     "target": comp.component_id,
-                    "message": f"冷却通道 {comp.component_id} 使用默认占位"
+                    "message": f"{type(comp).__name__} 元件 "
+                               f"{comp.component_id} 使用默认占位"
                                f"几何（Dh=1 m，A=1 m²），请填入真实尺寸"})
     return issues

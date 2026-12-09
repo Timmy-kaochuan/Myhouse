@@ -322,13 +322,20 @@ class SteadySolver:
         self._choked = set()
         self._q_local = {}
         self._dp_rot = {}
+        # 导管旋转由行进方程内部计入（ρω²H·dH/dx），同步网络角速度
+        for comp in self.network.components.values():
+            if hasattr(comp, "march_hydraulic"):
+                comp.omega = self._omega
 
     def _rotation_head(self, comp, rho: float) -> float:
         """离心增压驱动贡献 [Pa]：½ρω²(r_dn² − r_up²)。
 
         旋转流场静压沿半径增大（dp/dr = ρω²r），故 r_dn > r_up 的
         外流获得有利驱动，内流为逆压项；与流向无关（体力势差）。
+        内部导管不适用：旋转已在行进方程内计入（ρω²H·dH/dx）。
         """
+        if hasattr(comp, "march_hydraulic"):
+            return 0.0
         r_in = getattr(comp, "r_in", None)
         r_out = getattr(comp, "r_out", None)
         if self._omega == 0.0 or r_in is None or r_out is None or rho <= 0:
@@ -342,8 +349,11 @@ class SteadySolver:
 
         旋转通道内科氏力驱动二次流，增强摩擦/换热；经验系数 k 由元件
         属性 coriolis_k 给定（默认 1.0，Ro~0.2 时摩擦增 20%）。孔板类
-        不适用（Cd 已综合），D_h 缺失或零流量时返回 1。
+        不适用（Cd 已综合），D_h 缺失或零流量时返回 1。内部导管的
+        旋转增强（Cf_rot/Ch_rot）在行进方程内计入，不再叠加。
         """
+        if hasattr(comp, "march_hydraulic"):
+            return 1.0
         k = getattr(comp, "coriolis_k", None)
         k = 1.0 if k is None else k
         if self._omega == 0.0 or k == 0:
@@ -487,6 +497,81 @@ class SteadySolver:
         self._q_local[comp.component_id] = sign * abs(m1) / rho1
         return sign * m1
 
+    def _duct_mass_flow(self, comp, p_up: float, p_dn: float,
+                        fluid) -> float:
+        """内部导管质量流量 [kg/s]（带符号）：FM 口径行进求解。
+
+        端口连接语义（FM dry node 滞止口径——FM 网络只有总压节点）：
+        - 边界节点（总压或静压设定，均为容器滞止，P0 = 节点值）：
+          端口静压 Ps = P0 − ½ρV²，动压头在此自洽计入，不经过
+          _tap_solve（与孔板 FM 口径同理）；
+        - 内部节点：端口静压 = 节点压力（duct-duct / duct-pipe 交界
+          面积连续时动压头自然抵消）。
+
+        march 从进口端口绝对静压起步（RK4 积分动量+能量方程，旋转
+        体力项 ρω²H·dH/dx 在方程内），二分求 ṁ 使出口端口滞止压力
+        吻合下游边界节点（或出口静压吻合内部节点）。行进按流向
+        定向：逆流时几何反向采样。
+        """
+        nodes = self.network.nodes
+
+        def _is_boundary(nid: str) -> bool:
+            return (nid in self._total_bc
+                    or nodes.get(nid, {}).get("pressure") is not None)
+
+        dp = p_up - p_dn
+        sign = 1.0 if dp >= 0 else -1.0
+        p1, p2 = (p_up, p_dn) if sign > 0 else (p_dn, p_up)
+        reverse = sign < 0
+        t0 = self._t0_ref
+        up_id = comp.downstream if reverse else comp.upstream
+        dn_id = comp.upstream if reverse else comp.downstream
+        boundary_in = _is_boundary(up_id)
+        boundary_out = _is_boundary(dn_id)
+
+        def _port2(m: float) -> float:
+            """给定质量流量的出口端口压力（含滞止动压头语义）。"""
+            ps1 = p1
+            if boundary_in:
+                # 进口滞止换算：Ps = P0 − ½ρV²（V 由连续性自洽）
+                a1 = comp.area_at(0.0 if not reverse else comp.length)
+                for _ in range(8):
+                    rho1 = ps1 / (fluid.gas_constant * t0)
+                    v1 = m / (rho1 * a1) if m > 0.0 else 0.0
+                    ps1 = p1 - 0.5 * rho1 * v1 * v1
+            res = comp.march_hydraulic(ps1, t0, m, fluid, reverse=reverse)
+            p2c = res["p_out"]
+            if boundary_out:
+                p2c += 0.5 * res["rho_out"] * res["v_out"] ** 2
+            return p2c
+
+        def _resid(m: float) -> float:
+            try:
+                return _port2(m) - p2
+            except ValueError:
+                return -1.0  # 壅塞/非物理：视为流量超限，保持区间变号
+
+        f0 = _resid(0.0)
+        if f0 < 0.0:
+            # 零流已越过目标压力（旋转助推不足）：无正向流动解
+            self._q_local[comp.component_id] = 0.0
+            return 0.0
+        hi = max(1e-9, 1e-7 * fluid.density * comp.flow_area)
+        for _ in range(80):
+            if _resid(hi) < 0.0:
+                break
+            hi *= 2.0
+        else:
+            raise RuntimeError(
+                f"{comp.component_id}: 出口压力目标 {p2:.1f} Pa 无法在"
+                "亚声速范围内达到（请检查边界压差）")
+        m = brentq(_resid, 0.0, hi, xtol=1e-12, rtol=1e-12)
+        res = comp.last_march or comp.march_hydraulic(p1, t0, m, fluid,
+                                                      reverse=reverse)
+        rho_in = res["rho_in"]
+        self._q_local[comp.component_id] = sign * m / rho_in
+        return sign * m
+
     def _tap_solve(self, comp, p_up: float, p_dn: float, fluid,
                    flow_fn) -> tuple[float, float, float, float]:
         """总压边界管口动压头 + 密度联合定点，返回 (dyn_u, dyn_d, q, rho)。
@@ -605,6 +690,8 @@ class SteadySolver:
                     q = comp.flow_at(dp_rot / m_sol, fluid)
             self._q_local[comp.component_id] = q  # 变物性 fluid_map 时密度≠参考
             return fluid.density * q
+        if hasattr(comp, "march_hydraulic"):
+            return self._duct_mass_flow(comp, p_up, p_dn, fluid)
         if _is_orifice_like(comp):
             return self._orifice_mass_flow(comp, p_up, p_dn, fluid)
         p_avg = 0.5 * (p_up + p_dn)

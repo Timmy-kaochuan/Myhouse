@@ -68,6 +68,7 @@ def test_lint_no_boundary_and_placeholder():
     assert "no_boundary" in {i["kind"] for i in lint_network(net)}
     net2 = _net(A={"pressure": 3e5}, B={"pressure": 1e5})
     _add(net2, "RibbedChannel", "RC1", "A", "B")  # 默认占位 Dh=1/A=1
+    _add(net2, "InternalDuct", "D1", "A", "B")  # 内部导管同样占位警告
     assert "placeholder_geometry" in {i["kind"] for i in lint_network(net2)}
 
 
