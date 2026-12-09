@@ -6,7 +6,8 @@ rem      so the freshly pulled code always wins over any pip-installed copy.
 rem Double-click this file every time you want to run the latest version.
 cd /d %~dp0
 echo === git pull ===
-git pull || echo [warn] git pull failed - running local code
+git checkout master || echo [warn] checkout failed - staying on current branch
+git pull origin master || echo [warn] git pull failed - running local code
 echo === start FlowTurbine ===
 set "PYTHONPATH=%~dp0src"
 python -m flowturbine
