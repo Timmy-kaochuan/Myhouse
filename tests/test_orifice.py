@@ -326,7 +326,8 @@ def test_serialization_model_roundtrip(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# K 驱动模式（FM CD 面板 K 模式）：损失系数直接输入，与 Cd 解耦
+# K 驱动（已知损失系数可选覆盖，非 FM 输入）：FM 的 Cd Discrete Loss 面板
+# 只有 Cd；报告里的 Loss Coefficient 是后处理反算量（2Δp/(ρv²)）
 # ---------------------------------------------------------------------------
 
 _K_FM = 0.2965          # FM 12-09 报告 Loss Coefficient Result
@@ -362,10 +363,11 @@ def test_k_independent_of_model_and_cd():
 
 
 def test_fm_1209_report_replication():
-    """FM 12-09 报告（Cd=1.0、K=0.2965）复现：K 驱动语义与 FM 一致。
+    """FM 12-09 报告数字的自洽性校验（不是物理验证）。
 
-    报告数：10.93 bar、300 ℃（ρ0=6.6435）、ΔP0=128.4 Pa、
-    v=11.4202 m/s、ṁ=0.0029 kg/s。K 驱动：ṁ = ρ0·A·sqrt(2ΔP0/(ρ0·K))。
+    报告：10.93 bar、300 ℃（ρ0=6.6435）、ΔP0=128.4 Pa、v=11.4202 m/s、
+    ṁ=0.0029 kg/s。注意 K=0.2965 与 Δp=128.4 本就是由该流量反算的，
+    填回 K 再解出 2.92 g/s 属循环自洽，不能证明与 FM 物理一致。
     """
     net = Network()
     net.add_node("N1", total_pressure=1093000.0, total_temperature=573.15)

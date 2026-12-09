@@ -384,11 +384,11 @@ class SteadySolver:
           P_t1 = 节点静压 + 旋转增压，P_stat2 = 下游节点静压。
         p1_eff 与流量无关，闭式一步求解。Cd→1 时收敛到能量守恒上限。
 
-        K 驱动（comp.K 给定时优先，Cd/model 不参与水力）：FM CD 面板
-        K 模式，损失系数与 Cd 解耦直接输入：ΔP0 = K·ρv²/2 = 元件进口
+        K 驱动（comp.K 给定时优先，Cd/model 不参与水力）：已知损失系数
+        覆盖（非 FM 输入——FM 的 Cd Discrete Loss 面板只有 Cd，报告里的
+        Loss Coefficient 是后处理反算量）。Δp0 = K·ρv²/2 = 元件进口
         总压 − 下游静压（容器节点即边界给定值），等效喉部面积 A/√K，
-        闭式一步求解。12-09 FM 报告复现（ΔP0=128.4 Pa、K=0.2965、
-        7 mm → v=11.42 m/s、ṁ=2.92 g/s）见 tests/test_orifice.py。
+        闭式一步求解。
         """
         gamma = fluid.gamma
         r_gas = fluid.gas_constant
@@ -442,8 +442,9 @@ class SteadySolver:
 
         k_coef = getattr(comp, "K", None)
         if k_coef is not None:
-            # K 驱动（FM CD 面板 K 模式，与 Cd 解耦）：损失系数直接输入，
-            # ΔP0 = K·ρv²/2 = 元件进口总压 − 下游静压（容器节点即边界
+            # 已知损失系数覆盖（非 FM 输入）：FM 的 Cd Discrete Loss 面板
+            # 只有 Cd，报告里的 Loss Coefficient 是后处理反算量。此处
+            # Δp0 = K·ρv²/2 = 元件进口总压 − 下游静压（容器节点即边界
             # 给定值），Cd 不参与水力；等效喉部面积 A/√K。
             return _closed_form(p1 + self._rotation_head(comp, rho1),
                                 comp.area / math.sqrt(k_coef))
@@ -455,9 +456,10 @@ class SteadySolver:
 
         if comp.Cd >= 1.0:
             raise ValueError(
-                f"孔板 {comp.component_id} Cd≥1 使 flowmaster 口径退化"
-                "（K=1/Cd²−1→0，静损归零后解落入动压自反馈伪支路）："
-                "请改用 K 直接输入或 textbook 口径")
+                f"孔板 {comp.component_id} Cd=1 时无唯一解：FM 损失模型 "
+                "K=1/Cd²−1 归零，流量被自身动压头驱动（反馈增益→1），"
+                "Cd 略低于 1 流量也会急剧发散。请改用 Cd<1；若已知该"
+                "元件的损失系数，可填写 K 字段（可选覆盖，非 FM 输入）")
 
         def _resid(m: float) -> float:
             return m - _fm_flow(_arm1_total(m), comp.Cd * comp.area)

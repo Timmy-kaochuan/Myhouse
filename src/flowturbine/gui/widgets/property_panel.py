@@ -58,7 +58,14 @@ _STRING_CHOICES: dict[str, tuple[str, ...]] = {
 
 # 联合类型（float | None）参数的占位提示（按参数名定制，缺省为通用文案）
 _PLACEHOLDERS: dict[str, str] = {
-    "K": "留空 = 由 Cd 驱动",
+    "K": "留空 = 由 Cd 驱动（已知损失系数，非 FM 输入）",
+}
+
+# 参数说明（悬停提示）。K 易被误认为 FM 的输入，这里明确其定位。
+_TOOLTIPS: dict[str, str] = {
+    "K": "已知损失系数，供厂家数据/实验只给 K 时使用。Flowmaster 的 "
+         "Cd Discrete Loss 面板只有 Cd 输入，其报告中的 Loss "
+         "Coefficient 是后处理反算量，不是输入；留空即按 Cd 驱动。",
 }
 
 # 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
@@ -144,6 +151,8 @@ def _make_editor(default: object, annotation: object,
         edit = QLineEdit()
         edit.setPlaceholderText(
             _PLACEHOLDERS.get(name, "留空 = 自动/默认"))
+        if name in _TOOLTIPS:
+            edit.setToolTip(_TOOLTIPS[name])
         if default is not inspect.Parameter.empty and default is not None:
             edit.setText(f"{default:.6g}")
         return edit, (lambda: None if not edit.text().strip()
