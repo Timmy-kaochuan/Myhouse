@@ -467,9 +467,14 @@ class PropertyPanel(QWidget):
         self._edit_comp_id = QLineEdit(comp_id)
         form.addRow("元件 ID", self._edit_comp_id)
         self._edit_up = QLineEdit(comp.upstream)
-        self._edit_down = QLineEdit(comp.downstream)
         form.addRow("上游节点", self._edit_up)
-        form.addRow("下游节点", self._edit_down)
+        if getattr(self._cls, "single_port", False):
+            # 单端口源元件：无下游连接，展示说明而非可编辑框
+            self._edit_down = None
+            form.addRow("下游节点", QLabel("—（单端口元件，无需下游）"))
+        else:
+            self._edit_down = QLineEdit(comp.downstream)
+            form.addRow("下游节点", self._edit_down)
         self._param_editors: dict[str, tuple] = {}
         self._param_radios: dict[str, QRadioButton] = {}
         aliases = _PARAM_ALIASES.get(self._cls.__name__, {})
@@ -549,6 +554,7 @@ class PropertyPanel(QWidget):
         self._add_stretch()
         editors = [self._edit_comp_id, self._edit_up, self._edit_down,
                    self._edit_r_in, self._edit_r_out, self._edit_cor]
+        editors = [e for e in editors if e is not None]
         editors += [w for w, _getter in self._param_editors.values()]
         self._begin_form("component", editors)
 
@@ -580,9 +586,13 @@ class PropertyPanel(QWidget):
         old = self._comp.component_id
         new = self._edit_comp_id.text().strip()
         up = self._edit_up.text().strip()
-        down = self._edit_down.text().strip()
-        if not (new and up and down):
-            self._form_warning("无效", "元件 ID 与上下游节点不能为空")
+        single = getattr(self._cls, "single_port", False)
+        down = (self._edit_down.text().strip()
+                if self._edit_down is not None else "")
+        if not (new and up) or (not single and not down):
+            self._form_warning(
+                "无效", "元件 ID 与上游节点不能为空" if single
+                else "元件 ID 与上下游节点不能为空")
             return False
         if new != old and new in net.components:
             self._form_warning("重名", f"元件 {new} 已存在")
@@ -598,7 +608,9 @@ class PropertyPanel(QWidget):
             self._form_warning("无效", "数值参数格式错误")
             return False
         try:
-            new_comp = self._cls(new, up, down, **params)
+            # 单端口源元件不接受下游节点（构造器会拒绝非 None 值）
+            new_comp = (self._cls(new, up, **params) if single
+                        else self._cls(new, up, down, **params))
         except (TypeError, ValueError) as exc:
             self._form_warning("参数错误", str(exc))
             return False

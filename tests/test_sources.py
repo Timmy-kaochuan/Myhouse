@@ -312,3 +312,29 @@ def test_gui_source_panel_and_canvas():
     canvas = TopologyCanvas(doc)
     assert "FS1" in canvas._comp_items
     canvas._comp_items["FS1"].set_result(0.05, 0.0)
+
+
+def test_gui_source_panel_apply_without_downstream():
+    """单端口源元件面板编辑：下游留空也必须能提交（回归）。
+
+    旧面板校验强制"上下游节点不能为空"，源元件下游留空被拒——
+    显示"无效"且参数修改静默失效；且空字符串传给构造器会被
+    "不接受下游节点"校验拒绝。
+    """
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from flowturbine.gui.document import ProjectDocument
+    from flowturbine.gui.widgets.property_panel import PropertyPanel
+
+    doc = ProjectDocument()
+    net = doc.network
+    net.add_node("a")
+    net.add_component(PressureSource("PS1", "a", pressure=1.0e6))
+    panel = PropertyPanel(doc)
+    panel.show_component("PS1")
+    assert panel._edit_down is None          # 单端口：无下游编辑框
+    spin, _getter = panel._param_editors["pressure"]
+    spin.setValue(1.5e6)
+    assert panel._apply_component() is True
+    assert net.components["PS1"].pressure == pytest.approx(1.5e6)
