@@ -411,6 +411,28 @@ def test_canvas_node_move_persists(window):
     assert window._doc.dirty
 
 
+def test_canvas_drag_node_with_source_keeps_lines_attached(window):
+    """拖动挂了源元件的节点时连线必须跟随（源元件无 update_line 回归）。
+
+    源元件是节点子图元、随节点自动移动；若把 SourceItem 也当连线元件
+    调用 update_line，会抛 AttributeError 中断 itemChange——连线停在
+    旧位置，画面上表现为“节点拖走了、线没跟上/断线”。
+    """
+    from flowturbine.core.components import PressureSource
+
+    net = window._doc.network
+    net.add_node("A", pressure=300000)
+    net.add_node("B")
+    net.add_component(PressureSource("PS-001", "A", pressure=300000))
+    net.add_component(Pipe("P1", "A", "B", length=10, diameter=0.05))
+    window._doc.mark_dirty()
+
+    canvas = window._canvas
+    canvas._node_items["A"].setPos(-300.0, 0.0)  # 旧实现此处抛 AttributeError
+    pipe_rect = canvas._comp_items["P1"].boundingRect()
+    assert pipe_rect.left() < -200.0  # 包围盒已随节点新位置更新
+
+
 def test_property_edit_preserves_layout(window):
     net = window._doc.network
     net.add_node("A", pressure=100000)

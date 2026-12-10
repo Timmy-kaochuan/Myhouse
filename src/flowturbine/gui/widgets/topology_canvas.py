@@ -727,11 +727,16 @@ class TopologyCanvas(QGraphicsView):
             item.setSelected(True)
 
     def update_connected_lines(self, node_id: str) -> None:
-        """节点拖动时实时刷新相连元件连线与标签。"""
+        """节点拖动时实时刷新相连元件连线与标签。
+
+        只处理连线图元：源元件是节点子图元（随节点移动），没有
+        update_line；误调会抛 AttributeError 中断 itemChange，导致
+        连线停在旧位置（拖动节点后断线）。
+        """
         for comp_id, comp in self._doc.network.components.items():
             if comp.upstream == node_id or comp.downstream == node_id:
                 item = self._comp_items.get(comp_id)
-                if item is not None:
+                if isinstance(item, ComponentItem):
                     item.update_line()
 
     def set_grid_snap(self, enabled: bool) -> None:
