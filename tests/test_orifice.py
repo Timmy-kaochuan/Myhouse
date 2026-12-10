@@ -1,4 +1,4 @@
-"""Orifice（孔板/气膜孔）元件测试。"""
+"""Orifice（孔板/气膜孔）元件测试：全面对齐 Flowmaster Cd Discrete Loss。"""
 
 import math
 
@@ -103,92 +103,40 @@ def test_serialization_roundtrip(tmp_path):
     assert o.area == pytest.approx(net.components["F-1"].area)
 
 
+def test_cd_bounds_rejected():
+    """Cd 取值约束 0<Cd<1：Cd=1 时 FM 口径动压自反馈退化（无唯一解），
+    构造期即拒绝；FM 同配置重复运行解漂移即源于此退化。"""
+    for bad_cd in (0.0, -0.2, 1.0, 1.2):
+        with pytest.raises(ValueError):
+            Orifice("F-x", "a", "b", diameter=0.007, Cd=bad_cd)
+
+
 # ---------------------------------------------------------------------------
-# 气体双口径：flowmaster（默认，FM 对标）与 textbook（能量守恒）
+# 气体口径：Flowmaster Cd Discrete Loss（全面对齐，唯一口径）
 # 边界取自 Flowmaster 对标算例：10.93/10.928 bar、Air 680.3 K、7 mm 单孔
 # ---------------------------------------------------------------------------
 
 _P0U, _P0D, _T0, _D_HOLE = 1093000.0, 1092800.0, 680.3, 0.007
-_R_GAS, _GAMMA = 287.0, 1.4
-_A_HOLE = math.pi * _D_HOLE ** 2 / 4
-_RHO0 = _P0U / (_R_GAS * _T0)
-_CRIT = (2.0 / (_GAMMA + 1.0)) ** (_GAMMA / (_GAMMA - 1.0))
 
 
-def _fm_network(cd: float, model: str) -> tuple[Network, Fluid]:
+def _fm_network(cd: float) -> tuple[Network, Fluid]:
     net = Network()
     net.add_node("N1", total_pressure=_P0U, total_temperature=_T0)
     net.add_node("N2", total_pressure=_P0D)
-    net.add_component(Orifice("C3", "N1", "N2", diameter=_D_HOLE, Cd=cd,
-                              model=model))
+    net.add_component(Orifice("C3", "N1", "N2", diameter=_D_HOLE, Cd=cd))
     return net, Fluid("Air", 293.15)
-
-
-def _psi_reference(p1: float, p2: float) -> float:
-    """可压缩流函数参考值（FM Eq2-3 合并式）。"""
-    r = p2 / p1
-    if r <= _CRIT:
-        x = _CRIT ** (2.0 / _GAMMA) - _CRIT ** ((_GAMMA + 1.0) / _GAMMA)
-    else:
-        x = r ** (2.0 / _GAMMA) - r ** ((_GAMMA + 1.0) / _GAMMA)
-    return math.sqrt(2.0 * _GAMMA / (_R_GAS * _T0 * (_GAMMA - 1.0)) * x)
-
-
-def test_model_default_and_validation():
-    o = Orifice("F-1", "a", "b", diameter=0.001, Cd=0.7)
-    assert o.model == "flowmaster"  # 默认口径保持 FM 对标语义
-    with pytest.raises(ValueError):
-        Orifice("F-x", "a", "b", diameter=0.001, Cd=0.7, model="iso")
-
-
-def test_textbook_matches_reference_three_cd():
-    """textbook 口径：三点与可压缩流函数解析值对照（静压差驱动）。"""
-    # 解析参考值 [g/s]（手算核对：CdA·p1·ψ(p2/p1)）
-    reference = {0.576: 1.04878, 0.825: 1.50219, 0.9: 1.63836}
-    for cd, expect_g in reference.items():
-        net, fluid = _fm_network(cd, "textbook")
-        result = SteadySolver(net, fluid).solve()
-        assert result["converged"]
-        m = result["components"]["C3"]["mass_flow"]
-        assert m * 1e3 == pytest.approx(expect_g, rel=5e-4), (
-            f"Cd={cd}: {m*1e3:.4f} vs {expect_g:.4f} g/s")
-        # 与不可压教科书式差异 < 0.1%（可压缩修正量级）
-        incompressible = cd * _A_HOLE * math.sqrt(2.0 * _RHO0 * 200.0)
-        assert abs(m / incompressible - 1.0) < 1e-3
-
-
-def test_textbook_energy_ceiling():
-    """textbook 口径受能量守恒约束：Cd→1 收敛到物理上限 A·sqrt(2ρΔp)。"""
-    ceiling = _A_HOLE * math.sqrt(2.0 * _RHO0 * 200.0)  # Cd=1 上限
-    net, fluid = _fm_network(0.999, "textbook")
-    m = SteadySolver(net, fluid).solve()["components"]["C3"]["mass_flow"]
-    assert m < ceiling
-    assert m == pytest.approx(0.999 * ceiling, rel=2e-3)
 
 
 def test_flowmaster_regression_three_cd():
     """flowmaster 口径回归：三点对标数值不变（含动压反馈的割线求解）。"""
     reference = {0.576: 1.2828, 0.825: 2.6552, 0.9: 3.7482}
     for cd, expect_g in reference.items():
-        net, fluid = _fm_network(cd, "flowmaster")
+        net, fluid = _fm_network(cd)
         result = SteadySolver(net, fluid).solve()
         assert result["converged"]
         m = result["components"]["C3"]["mass_flow"]
         assert m * 1e3 == pytest.approx(expect_g, rel=3e-3), (
             f"Cd={cd}: {m*1e3:.4f} vs {expect_g:.4f} g/s")
-
-
-def test_textbook_counterflow_symmetric():
-    """textbook 口径反向压差对称返回负流量。"""
-    net = Network()
-    net.add_node("a", total_pressure=_P0D, total_temperature=_T0)
-    net.add_node("b", total_pressure=_P0U)
-    net.add_component(Orifice("C3", "a", "b", diameter=_D_HOLE, Cd=0.9,
-                              model="textbook"))
-    m = SteadySolver(net, Fluid("Air", 293.15)).solve()["components"]["C3"][
-        "mass_flow"]
-    assert m < 0
-    assert abs(m) == pytest.approx(1.63836e-3, rel=5e-4)
 
 
 def test_flowmaster_total_to_static_no_backflow():
@@ -205,8 +153,7 @@ def test_flowmaster_total_to_static_no_backflow():
     net = Network()
     net.add_node("N1", total_pressure=_P0U, total_temperature=_T0)
     net.add_node("N3", pressure=_P0D)
-    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
-                              model="flowmaster"))
+    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9))
     res = SteadySolver(net, fluid).solve()
     assert res["converged"]
     m = res["components"]["C3"]["mass_flow"]
@@ -215,8 +162,7 @@ def test_flowmaster_total_to_static_no_backflow():
     net2 = Network()
     net2.add_node("N1", pressure=_P0U, total_temperature=_T0)
     net2.add_node("N3", pressure=_P0D)
-    net2.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
-                               model="flowmaster"))
+    net2.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9))
     m2 = SteadySolver(net2, fluid).solve()["components"]["C3"]["mass_flow"]
     assert m == pytest.approx(m2, rel=1e-3)
 
@@ -233,8 +179,7 @@ def test_flowmaster_backflow_network_converges():
     net.add_node("N1", pressure=_P0D)               # 上游静压（低压）
     net.add_node("N3", total_pressure=_P0U,         # 下游总压（高压）
                  total_temperature=_T0)
-    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
-                              model="flowmaster"))
+    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9))
     res = SteadySolver(net, fluid).solve()
     assert res["converged"]
     m = res["components"]["C3"]["mass_flow"]
@@ -242,8 +187,7 @@ def test_flowmaster_backflow_network_converges():
     fwd = Network()
     fwd.add_node("N1", pressure=_P0U, total_temperature=_T0)
     fwd.add_node("N3", pressure=_P0D)
-    fwd.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9,
-                              model="flowmaster"))
+    fwd.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=0.9))
     m_fwd = SteadySolver(fwd, fluid).solve()["components"]["C3"]["mass_flow"]
     assert -m == pytest.approx(m_fwd, rel=1e-3)
 
@@ -311,105 +255,3 @@ def test_pipeline_total_bc_tap_consistency():
     assert res_s["converged"]
     assert q_t == pytest.approx(res_s["components"]["P1"]["flow_rate"],
                                 rel=2e-2)
-
-
-def test_serialization_model_roundtrip(tmp_path):
-    net = Network()
-    net.add_node("a", pressure=5e5)
-    net.add_node("b")
-    net.add_component(Orifice("F-1", "a", "b", diameter=0.0006, Cd=0.75,
-                              count=12, model="textbook"))
-    path = str(tmp_path / "proj.json")
-    save_project(net, Fluid("Water", 293.15), path)
-    net2, _ = load_project(path)
-    assert net2.components["F-1"].model == "textbook"
-
-
-# ---------------------------------------------------------------------------
-# K 驱动（已知损失系数可选覆盖，非 FM 输入）：FM 的 Cd Discrete Loss 面板
-# 只有 Cd；报告里的 Loss Coefficient 是后处理反算量（2Δp/(ρv²)）
-# ---------------------------------------------------------------------------
-
-_K_FM = 0.2965          # FM 12-09 报告 Loss Coefficient Result
-
-
-def test_k_hand_formula_and_roundtrip(water):
-    """K 驱动不可压特性：ΔP = K·ρv²/2（v 按总面积），与 Cd 无关。"""
-    o = Orifice("F-1", "a", "b", diameter=0.007, Cd=0.9, K=_K_FM)
-    for q in (1e-4, 1e-3, 5e-3):
-        dp = o.pressure_drop(q, water)
-        v = q / o.area
-        assert dp == pytest.approx(_K_FM * 0.5 * water.density * v * v,
-                                   rel=1e-12)
-        assert o.flow_at(dp, water) == pytest.approx(q, rel=1e-9)
-    assert o.pressure_drop(-q, water) == o.pressure_drop(q, water)  # 对称
-
-
-def test_k_independent_of_model_and_cd():
-    """K 给定后 Cd/model 不参与水力：任意 Cd、任意口径解完全相同。"""
-    base = None
-    for cd, model in ((0.9, "flowmaster"), (0.3, "flowmaster"),
-                      (0.9, "textbook")):
-        net = Network()
-        net.add_node("N1", total_pressure=1093000.0, total_temperature=573.15)
-        net.add_node("N2", pressure=1093000.0 - 128.4)
-        net.add_component(Orifice("C3", "N1", "N2", diameter=0.007, Cd=cd,
-                                  model=model, K=_K_FM))
-        m = SteadySolver(net, Fluid("Air", 293.15)).solve()[
-            "components"]["C3"]["mass_flow"]
-        if base is None:
-            base = m
-        assert m == pytest.approx(base, rel=1e-12)
-
-
-def test_fm_1209_report_replication():
-    """FM 12-09 报告数字的自洽性校验（不是物理验证）。
-
-    报告：10.93 bar、300 ℃（ρ0=6.6435）、ΔP0=128.4 Pa、v=11.4202 m/s、
-    ṁ=0.0029 kg/s。注意 K=0.2965 与 Δp=128.4 本就是由该流量反算的，
-    填回 K 再解出 2.92 g/s 属循环自洽，不能证明与 FM 物理一致。
-    """
-    net = Network()
-    net.add_node("N1", total_pressure=1093000.0, total_temperature=573.15)
-    net.add_node("N2", pressure=1093000.0 - 128.4)
-    net.add_component(Orifice("C3", "N1", "N2", diameter=0.007, Cd=0.9,
-                              K=_K_FM))
-    res = SteadySolver(net, Fluid("Air", 293.15)).solve()
-    assert res["converged"]
-    info = res["components"]["C3"]
-    rho0 = 1093000.0 / (287.058 * 573.15)
-    v_hand = math.sqrt(2.0 * 128.4 / (rho0 * _K_FM))
-    m_hand = rho0 * math.pi * 0.007 ** 2 / 4 * v_hand
-    assert info["mass_flow"] == pytest.approx(m_hand, rel=2e-3)
-    assert abs(info["mass_flow"]) == pytest.approx(0.0029, rel=1e-2)  # FM 报告
-    assert info["velocity"] == pytest.approx(v_hand, rel=2e-3)
-    assert info["velocity"] == pytest.approx(11.4202, rel=1e-2)       # FM 报告
-
-
-def test_k_validation_and_cd1_guard():
-    """K 非法值拒绝；Cd≥1 的 flowmaster 口径（动压自反馈退化）明确报错。"""
-    with pytest.raises(ValueError):
-        Orifice("F-x", "a", "b", diameter=0.007, Cd=0.9, K=0.0)
-    with pytest.raises(ValueError):
-        Orifice("F-x", "a", "b", diameter=0.007, Cd=0.9, K=-0.5)
-    net = Network()
-    net.add_node("N1", total_pressure=_P0U, total_temperature=_T0)
-    net.add_node("N3", pressure=_P0D)
-    net.add_component(Orifice("C3", "N1", "N3", diameter=_D_HOLE, Cd=1.0,
-                              model="flowmaster"))
-    with pytest.raises(ValueError):
-        SteadySolver(net, Fluid("Air", 293.15)).solve()
-
-
-def test_k_serialization_roundtrip(tmp_path):
-    net = Network()
-    net.add_node("a", pressure=5e5)
-    net.add_node("b")
-    net.add_component(Orifice("F-K", "a", "b", diameter=0.007, Cd=0.9,
-                              K=_K_FM))
-    net.add_component(Orifice("F-CD", "a", "b", diameter=0.005, Cd=0.75))
-    path = str(tmp_path / "proj.json")
-    save_project(net, Fluid("Water", 293.15), path)
-    net2, _ = load_project(path)
-    assert net2.components["F-K"].K == pytest.approx(_K_FM)
-    assert net2.components["F-CD"].K is None  # 旧式 Cd 驱动工程不受影响

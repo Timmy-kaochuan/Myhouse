@@ -62,8 +62,8 @@ _REQUIRED_DEFAULTS: dict[str, float] = {
 
 # 枚举型字符串参数 -> 可选项（属性面板渲染为下拉框）。
 # correlation 不在此列：它是动态注册库（支持自定义组），开放输入。
+# 孔板 model/K 枚举已随 FM 全对齐移除（2026-12-10，唯一 FM 口径）。
 _STRING_CHOICES: dict[str, tuple[str, ...]] = {
-    "model": ("flowmaster", "textbook"),
     "friction_option": ("colebrook", "fixed"),
     "heat_bc": ("adiabatic", "heat_flux", "wall_inner", "wall_outer",
                 "external_gas"),
@@ -77,15 +77,10 @@ _CELSIUS_PARAMS = {"wall_temperature", "t_wall_inner", "t_wall_outer",
                    "t_gas_external", "total_temperature", "temperature"}
 
 # 联合类型（float | None）参数的占位提示（按参数名定制，缺省为通用文案）
-_PLACEHOLDERS: dict[str, str] = {
-    "K": "留空 = 由 Cd 驱动（已知损失系数，非 FM 输入）",
-}
+_PLACEHOLDERS: dict[str, str] = {}
 
-# 参数说明（悬停提示）。K 易被误认为 FM 的输入，这里明确其定位。
+# 参数说明（悬停提示）
 _TOOLTIPS: dict[str, str] = {
-    "K": "已知损失系数，供厂家数据/实验只给 K 时使用。Flowmaster 的 "
-         "Cd Discrete Loss 面板只有 Cd 输入，其报告中的 Loss "
-         "Coefficient 是后处理反算量，不是输入；留空即按 Cd 驱动。",
     "heat_bc": "热边界类型（FM 25-782~789）：0 绝热 / 1 壁面热流 "
                "heat_flux / 2 内壁温 t_wall_inner / 3 外壁温 "
                "t_wall_outer / 4 外气温 t_gas_external + 外换热系数 "

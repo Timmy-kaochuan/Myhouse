@@ -434,8 +434,7 @@ class SteadySolver:
                            fluid) -> float:
         """可压缩孔板质量流量 [kg/s]（含壅塞，带符号）。
 
-        model = "flowmaster"（默认）：Flowmaster "Cd Discrete Loss" 语义
-        （文档 Eq2-4）：
+        Flowmaster "Cd Discrete Loss" 语义（全面对齐，文档 Eq2-4）：
           mdot = Cd·A·P_t1·ψ(P_stat2/P_t1)·sqrt(2/(R·T_t1·Z))
           P_t1    = arm1 总压 = 节点静压 + 孔口动压头 ρ(Q/A)²/2（+旋转增压）
           P_stat2 = arm2 静压 = 下游节点静压
@@ -447,16 +446,6 @@ class SteadySolver:
         p1, p2 的节点压力为容器口径：静压边界 = 设定静压；总压边界 =
         总压原值（容器内流速趋零，静压 = 总压，不做动压扣减——动压头
         由下方 _arm1_total 在元件方程内自洽计入）。
-
-        model = "textbook"：教科书口径，驱动仅取静压差（无动压回收）：
-          P_t1 = 节点静压 + 旋转增压，P_stat2 = 下游节点静压。
-        p1_eff 与流量无关，闭式一步求解。Cd→1 时收敛到能量守恒上限。
-
-        K 驱动（comp.K 给定时优先，Cd/model 不参与水力）：已知损失系数
-        覆盖（非 FM 输入——FM 的 Cd Discrete Loss 面板只有 Cd，报告里的
-        Loss Coefficient 是后处理反算量）。Δp0 = K·ρv²/2 = 元件进口
-        总压 − 下游静压（容器节点即边界给定值），等效喉部面积 A/√K，
-        闭式一步求解。
         """
         gamma = fluid.gamma
         r_gas = fluid.gas_constant
@@ -496,38 +485,6 @@ class SteadySolver:
                 p_e = (p1 + self._rotation_head(comp, rho_e)
                        + 0.5 * rho_e * v1 * v1)
             return p_e
-
-        def _closed_form(p1_eff: float, area_eff: float) -> float:
-            """p1_eff 与流量无关的口径（textbook / K 驱动）：闭式一步解。"""
-            m1 = _fm_flow(p1_eff, area_eff)
-            if p2 / p1_eff <= crit:
-                self._choked.add(comp.component_id)
-            else:
-                self._choked.discard(comp.component_id)
-            rho_e = p1_eff / (r_gas * t0)
-            self._q_local[comp.component_id] = sign * abs(m1) / rho_e
-            return sign * m1
-
-        k_coef = getattr(comp, "K", None)
-        if k_coef is not None:
-            # 已知损失系数覆盖（非 FM 输入）：FM 的 Cd Discrete Loss 面板
-            # 只有 Cd，报告里的 Loss Coefficient 是后处理反算量。此处
-            # Δp0 = K·ρv²/2 = 元件进口总压 − 下游静压（容器节点即边界
-            # 给定值），Cd 不参与水力；等效喉部面积 A/√K。
-            return _closed_form(p1 + self._rotation_head(comp, rho1),
-                                comp.area / math.sqrt(k_coef))
-
-        if getattr(comp, "model", "flowmaster") == "textbook":
-            # 教科书口径：无动压反馈，p1_eff 与流量无关 -> 闭式解
-            return _closed_form(p1 + self._rotation_head(comp, rho1),
-                                comp.Cd * comp.area)
-
-        if comp.Cd >= 1.0:
-            raise ValueError(
-                f"孔板 {comp.component_id} Cd=1 时无唯一解：FM 损失模型 "
-                "K=1/Cd²−1 归零，流量被自身动压头驱动（反馈增益→1），"
-                "Cd 略低于 1 流量也会急剧发散。请改用 Cd<1；若已知该"
-                "元件的损失系数，可填写 K 字段（可选覆盖，非 FM 输入）")
 
         def _resid(m: float) -> float:
             return m - _fm_flow(_arm1_total(m), comp.Cd * comp.area)
@@ -677,7 +634,7 @@ class SteadySolver:
         历史上此换算在 solve() 里做节点级外层松弛（对相邻所有元件
         统一扣 max|v| 动压），与孔板 FM 口径 arm1 动压自反馈双重计入，
         诱发倒灌发散伪不动点（flowmaster_test4 案例），已按元件下放；
-        孔板 FM/textbook 口径不经过此换算——FM 的 arm1 动压在
+        孔板 FM 口径不经过此换算——FM 的 arm1 动压在
         _orifice_mass_flow 内自洽，外层再扣即双重计入。
         """
         n_side = ((comp.upstream in self._total_bc)
