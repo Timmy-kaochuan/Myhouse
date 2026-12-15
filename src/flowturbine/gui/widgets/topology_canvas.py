@@ -160,19 +160,14 @@ class NodeItem(QGraphicsEllipseItem):
                         t0: float | None = None) -> None:
         """挂/清除节点温度标注（品牌蓝小字，位于节点标签下方）。
 
-        显示总温 T0（气动关注量），与静温相差明显时第二行补充静温。
+        只显示静温 T：总温 T0 对总压边界节点是输入回显（用户已在
+        节点面板给值），重复标注徒增噪音；绝热低马赫下 T≈T0，静温
+        即气动关注量。
         """
-        if t_s is None and t0 is None:
+        if t_s is None:
             self._temp_text.hide()
             return
-        lines = []
-        if t0 is not None:
-            lines.append(f"T0 {k_to_c(t0):.5g} ℃")
-        if t_s is not None and (t0 is None or abs(t0 - t_s) > 0.5):
-            lines.append(f"T {k_to_c(t_s):.4g} ℃")
-        if not lines:
-            lines.append(f"T {t_s:.4g} K")
-        self._temp_text.setText("\n".join(lines))
+        self._temp_text.setText(f"T {k_to_c(t_s):.4g} ℃")
         self._temp_text.setPos(-self._temp_text.boundingRect().width() / 2,
                                _RADIUS + 15)
         self._temp_text.show()
