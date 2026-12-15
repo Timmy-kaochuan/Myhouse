@@ -160,6 +160,36 @@ def test_pressure_source_total_overrides_node_props():
     assert "bc_conflict" in kinds
 
 
+def test_t0_ref_dedup_node_and_source_same_value():
+    """节点与源元件同填同一 total_temperature：去重后取该值（回归）。
+
+    旧实现按条目数判断——节点值与源值并存（面板显式填写的正常状态）
+    时 len(t0s)==2，参考总温错误退回工质温度 293.15 K，气体孔口流量
+    偏大 ~40%（sqrt(573.15/293.15)）。
+    """
+    from flowturbine.core.components import Orifice
+
+    def build(with_source_temp: bool) -> Network:
+        net = Network()
+        net.add_node("a", total_pressure=1093000.0,
+                     total_temperature=573.15)
+        net.add_node("b")
+        net.add_component(Orifice("F1", "a", "b", diameter=0.007, Cd=0.8))
+        src_kw = {"pressure": 1093000.0, "pressure_type": "total"}
+        if with_source_temp:
+            src_kw["total_temperature"] = 573.15
+        net.add_component(PressureSource("PS1", "a", **src_kw))
+        net.add_component(PressureSource("PS2", "b", pressure=1092800.0,
+                                         pressure_type="static"))
+        return net
+
+    m_ref = SteadySolver(build(False), Fluid("Air", 293.15)).solve()[
+        "components"]["F1"]["mass_flow"]
+    m = SteadySolver(build(True), Fluid("Air", 293.15)).solve()[
+        "components"]["F1"]["mass_flow"]
+    assert math.isclose(m, m_ref, rel_tol=1e-9)
+
+
 # ------------------------------------------------------------ 传热
 
 def test_flow_source_injection_temperature_seeds_node():

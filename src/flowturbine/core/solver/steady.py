@@ -369,14 +369,20 @@ class SteadySolver:
     # ---------------------------------------------------------------- 可压缩
 
     def _setup_compressible(self) -> None:
-        """参考总温与壅塞集合：单一总温边界（节点或源元件）作进口总温。"""
+        """参考总温与壅塞集合：单一总温边界（节点或源元件）作进口总温。
+
+        节点 props 与源元件的 total_temperature 常为同一给定值的两种
+        存法（面板留空=继承节点值，显式填写=与节点一致），按数值去重
+        后仍唯一才采用；去重后仍有多个不同值则口径不定，退回工质温度。
+        """
         t0s = [float(props["total_temperature"])
                for props in self.network.nodes.values()
                if props.get("total_temperature") is not None]
         t0s += [float(c.total_temperature)
                 for c in self.network.components.values()
                 if getattr(c, "total_temperature", None) is not None]
-        self._t0_ref = t0s[0] if len(t0s) == 1 else self.fluid.temperature
+        unique = {round(t, 6) for t in t0s}
+        self._t0_ref = unique.pop() if len(unique) == 1 else self.fluid.temperature
         self._choked = set()
         self._q_local = {}
         self._dp_rot = {}
