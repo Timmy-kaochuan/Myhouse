@@ -23,8 +23,12 @@ Fanno 型），得滞止能量方程：
 摩擦（25-774~777）：选项 1 层流 Re≤2000 f=64/Re；过渡 2000<Re≤4000
 f = x·f_t+(1−x)·f_l，x=(Re−2000)/2000；湍流 Re>4000
 f = 0.25/[log10(k/(3.7D)+5.74/Re^0.9)]²。选项 2 湍流定值 f_t，层流/
-过渡同选项 1。扇区平均 f = Σfᵢ·Xᵢ·Cf_rotᵢ (25-780)，
-Cf_rot = C_f + h·(ROT²·Re)^m (25-781)，ROT = ωD/V。
+过渡同选项 1。选项 3 损失系数 K（FM "Compressible Flow Loss
+Coefficient"）：给定 K 后整管压降按 Δp = K·ρV²/2 口径替代摩擦模型
+（沿程均匀动量汇 W/A = K·ρV²/(2L)，行进积分与传热/旋转共存），
+适用于以实验/CFD 总损失系数表征的导管。扇区平均 f = Σfᵢ·Xᵢ·Cf_rotᵢ
+(25-780)，Cf_rot = C_f + h·(ROT²·Re)^m (25-781)，ROT = ωD/V
+（选项 3 不适用，Cf_rot/扇区/粗糙度被忽略）。
 
 传热（25-782~799）：4 类热边界——热流 q / 内壁温 T_wint / 外壁温
 T_wext / 外气温 T_gext+外换热系数 h_ext（均可常值或沿程表，共用
@@ -49,6 +53,8 @@ from flowturbine.core.fluid import Fluid
 
 _FRIC_COLEBROOK = "colebrook"  # 选项 1：Colebrook-White 近似
 _FRIC_FIXED = "fixed"          # 选项 2：湍流定值 f
+_FRIC_LOSS_K = "loss_k"        # 选项 3：损失系数 K（FM Compressible
+#                                Flow Loss Coefficient），替代摩擦
 
 _HEAT_ADIABATIC = "adiabatic"        # 绝热
 _HEAT_FLUX = "heat_flux"             # BC1：壁面热流 q″
@@ -77,17 +83,21 @@ _ADVANCED_DEFAULTS = {
 
 
 def _normalize_friction_option(value) -> str:
-    """摩擦选项：接受 1/2 或 "colebrook"/"fixed"。"""
+    """摩擦选项：接受 1/2/3 或 colebrook/fixed/loss_k。"""
     if isinstance(value, bool):
-        raise ValueError("friction_option 须为 1/2 或 colebrook/fixed")
-    if isinstance(value, int) and value in (1, 2):
-        return _FRIC_COLEBROOK if value == 1 else _FRIC_FIXED
+        raise ValueError("friction_option 须为 1/2/3 或 colebrook/fixed/loss_k")
+    if isinstance(value, int) and value in (1, 2, 3):
+        return (_FRIC_COLEBROOK if value == 1
+                else _FRIC_FIXED if value == 2 else _FRIC_LOSS_K)
     v = str(value).strip().lower()
     if v in ("1", _FRIC_COLEBROOK):
         return _FRIC_COLEBROOK
     if v in ("2", _FRIC_FIXED):
         return _FRIC_FIXED
-    raise ValueError(f"未知摩擦选项: {value}（1/colebrook 或 2/fixed）")
+    if v in ("3", _FRIC_LOSS_K, "loss_coefficient"):
+        return _FRIC_LOSS_K
+    raise ValueError(f"未知摩擦选项: {value}"
+                     "（1/colebrook、2/fixed 或 3/loss_k）")
 
 
 def _normalize_heat_bc(value) -> str:
@@ -119,6 +129,7 @@ class InternalDuct(Component):
                  length: float, flow_area: float, hydraulic_diameter: float,
                  friction_option: str = _FRIC_COLEBROOK,
                  roughness: float = 0.0, f_turbulent: float = 0.02,
+                 loss_coefficient: float | None = None,
                  n_internal: int = 20,
                  rotation_radius: float = 0.0, rotation_angle: float = 0.0,
                  heat_bc: str = _HEAT_ADIABATIC, heat_flux: float = 0.0,
@@ -137,6 +148,8 @@ class InternalDuct(Component):
             raise ValueError("要求 n_internal>=1（RK4 内部节点数）")
         if roughness < 0 or f_turbulent <= 0:
             raise ValueError("要求 roughness>=0, f_turbulent>0")
+        if loss_coefficient is not None and loss_coefficient <= 0:
+            raise ValueError("loss_coefficient 须 >0（留空 = 由摩擦模型驱动）")
         if wall_thickness < 0 or wall_conductivity < 0 or h_external < 0:
             raise ValueError("要求壁厚/导热/外换热系数非负")
         if heat_flux < 0:
@@ -155,8 +168,17 @@ class InternalDuct(Component):
         self.flow_area = flow_area              # m²（沿程表缺省时的常值）
         self.hydraulic_diameter = hydraulic_diameter  # m（同上）
         self.friction_option = _normalize_friction_option(friction_option)
+        if self.friction_option == _FRIC_LOSS_K and loss_coefficient is None:
+            raise ValueError(
+                "friction_option=loss_k（选项 3）需给定 loss_coefficient")
+        if self.friction_option != _FRIC_LOSS_K and loss_coefficient \
+                is not None:
+            raise ValueError(
+                "loss_coefficient 仅在 friction_option=loss_k（选项 3）时"
+                "使用；其余选项请留空，由摩擦模型驱动")
         self.roughness = roughness              # m
         self.f_turbulent = f_turbulent          # 选项 2 湍流定值 f
+        self.loss_coefficient = loss_coefficient  # 选项 3 总损失系数 K
         self.n_internal = int(n_internal)       # RK4 内部节点数（段数）
         self.rotation_radius = rotation_radius  # H₀：进口到旋转轴距离 m
         self.rotation_angle = float(rotation_angle) % 360.0  # θ [deg]
@@ -291,8 +313,21 @@ class InternalDuct(Component):
             f = self._darcy_one(re, d, self.roughness)
         return f * self._cf_rot(re, d, v)
 
+    def _friction_dp_gradient(self, re: float, d: float, v: float,
+                              rho: float) -> float:
+        """单位长度摩擦压降梯度 dp/dx [Pa/m]（选项 1/2 摩擦、选项 3 K 口径）。
+
+        选项 3（损失系数 K）：dp/dx = K·ρV²/(2L)（沿程均匀动量汇，
+        整管积分 Δp = K·ρV̄²/2），粗糙度/扇区/旋转增强不适用。
+        """
+        if self.friction_option == _FRIC_LOSS_K:
+            return self.loss_coefficient * rho * v * v / (2.0 * self.length)
+        return self._sector_friction(re, d, v) * rho * v * v / (2.0 * d)
+
     def friction(self, flow_rate: float, fluid) -> float:
-        """参考摩擦因子（进口截面条件，诊断用）。"""
+        """参考摩擦因子（进口截面条件，诊断用）；选项 3 无摩擦因子返回 None。"""
+        if self.friction_option == _FRIC_LOSS_K:
+            return None
         v = self.velocity(flow_rate)
         re = fluid.density * v * self.hydraulic_diameter / fluid.viscosity
         return self._sector_friction(re, self.hydraulic_diameter, v)
@@ -421,7 +456,7 @@ class InternalDuct(Component):
             xg, area, d = geom((i + 0.5) * dx)
             v = q / area
             re = rho * v * d / mu if v > 0 else 0.0
-            dp += self._sector_friction(re, d, v) * rho * v * v / (2.0 * d) * dx
+            dp += self._friction_dp_gradient(re, d, v, rho) * dx
         return dp
 
     def flow_at(self, dp: float, fluid) -> float:
@@ -567,7 +602,8 @@ class InternalDuct(Component):
             v, t_s, rho, cp_l = solve_v(ps, t0, area)
             _rho, mu, _cp, k_cond, pr = props(ps, t_s)
             re = rho * v * d / mu if v > 0 else 0.0
-            f_darcy = self._sector_friction(re, d, v)
+            f_darcy = 0.0 if self.friction_option == _FRIC_LOSS_K \
+                else self._sector_friction(re, d, v)
             h_loc = self._h_arm(xg)
             h_in, nu, q = self._h_inner(xg, d, v, t_s, rho, mu, k_cond,
                                         pr, re, h_loc)
@@ -577,7 +613,7 @@ class InternalDuct(Component):
                     + omega * omega * h_loc * d_h_dx / cp_l) if mdot > 0 \
                 else 0.0
             # 动量 RHS（不含加速项）：−W/A + ρω²H·dH/dx′
-            m0 = -f_darcy * rho * v * v / (2.0 * d) \
+            m0 = -self._friction_dp_gradient(re, d, v, rho) \
                 + rho * omega * omega * h_loc * d_h_dx
             if gas:
                 # 连续性-动量联立（理想气体）：分母 1−M²（壅塞保护）

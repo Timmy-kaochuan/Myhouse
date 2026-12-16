@@ -98,6 +98,59 @@ def test_friction_option2_constant():
     assert abs(d._darcy_one(1000.0, D, 0.0) - 64.0 / 1000.0) < 1e-12
 
 
+def test_friction_option3_loss_coefficient():
+    """选项 3 损失系数 K（FM Compressible Flow Loss Coefficient）。
+
+    Δp = K·ρv²/2 替代摩擦：等截面绝热液体闭式精确；粗糙度/扇区/
+    旋转增强不适用；friction() 无摩擦因子返回 None。
+    """
+    water = _water()
+    k = 0.4336
+    d = _duct(friction_option="loss_k", loss_coefficient=k)
+    rho = water.density
+    q = 5e-3                       # m³/s
+    v = q / A
+    expect = k * rho * v * v / 2.0  # 等截面：无伯努利项，纯 K 口径
+    got = d.pressure_drop(q, water)
+    assert abs(got / expect - 1.0) < 1e-9
+    # 解析反演一致
+    assert math.isclose(d.flow_at(got, water), q, rel_tol=1e-9)
+    assert math.isclose(d.flow_at(-got, water), -q, rel_tol=1e-9)
+    # friction() 无摩擦因子
+    assert d.friction(q, water) is None
+    # 粗糙度/扇区不影响 K 口径
+    d2 = _duct(friction_option="loss_k", loss_coefficient=k, roughness=1e-4)
+    d2.sectors = [(0.5, 0.0), (0.5, 5e-4)]
+    assert math.isclose(d2.pressure_drop(q, water), expect, rel_tol=1e-9)
+
+
+def test_friction_option3_gas_march():
+    """选项 3 气体行进：低压损下 p1−p_out ≈ K·ρ̄v̄²/2 + 出口动压口径自洽。"""
+    air = Fluid("Air", 288.0, 1093000.0)
+    k = 0.4336
+    d = _duct(friction_option=3, loss_coefficient=k)
+    res = d.march_hydraulic(1093000.0, 288.0, 0.0166, air)
+    rho_avg = 0.5 * (res["rho_in"] + res["rho_out"])
+    v_avg = 0.0166 / (rho_avg * A)
+    # 行进解的摩擦压降份额 ≈ K·½ρv²（加速项随 Ma~0.02 小量修正）
+    expect_dp = k * rho_avg * v_avg * v_avg / 2.0
+    dp = 1093000.0 - res["p_out"]
+    assert 0.85 < dp / expect_dp < 1.3
+    assert res["f_avg"] == 0.0     # 选项 3 无摩擦因子
+
+
+def test_friction_option3_validation():
+    """选项 3 构造校验：K 必填且 >0；其余选项填 K 报错。"""
+    with pytest.raises(ValueError, match="loss_coefficient"):
+        _duct(friction_option="loss_k")
+    with pytest.raises(ValueError, match="loss_coefficient"):
+        _duct(friction_option="loss_k", loss_coefficient=0.0)
+    with pytest.raises(ValueError, match="loss_coefficient"):
+        _duct(friction_option=1, loss_coefficient=0.5)
+    d = _duct(friction_option="loss_coefficient", loss_coefficient=1.5)
+    assert d.friction_option == "loss_k"
+
+
 def test_sector_averaged_friction():
     """扇区平均 f = Σfᵢ·Xᵢ（两扇区光滑/粗糙各占一半）。"""
     d = _duct(roughness=0.0)

@@ -41,7 +41,8 @@ _UNITS = {
     "hydraulic_diameter": "m", "flow_area": "m²", "eD": "-", "pe": "-",
     "aspect": "-", "n_ribbed_walls": "个", "wall_temperature": "℃",
     "heat_perimeter": "m", "correlation": "-",
-    "f_turbulent": "-", "n_internal": "个", "rotation_radius": "m",
+    "f_turbulent": "-", "loss_coefficient": "-",
+    "n_internal": "个", "rotation_radius": "m",
     "rotation_angle": "°", "heat_flux": "W/m²", "t_wall_inner": "℃",
     "t_wall_outer": "℃", "t_gas_external": "℃",
     "h_external": "W/(m²·K)", "wall_thickness": "m",
@@ -64,7 +65,7 @@ _REQUIRED_DEFAULTS: dict[str, float] = {
 # correlation 不在此列：它是动态注册库（支持自定义组），开放输入。
 # 孔板 model/K 枚举已随 FM 全对齐移除（2026-12-10，唯一 FM 口径）。
 _STRING_CHOICES: dict[str, tuple[str, ...]] = {
-    "friction_option": ("colebrook", "fixed"),
+    "friction_option": ("colebrook", "fixed", "loss_k"),
     "heat_bc": ("adiabatic", "heat_flux", "wall_inner", "wall_outer",
                 "external_gas"),
     "direction": ("inject", "extract"),
@@ -87,7 +88,14 @@ _TOOLTIPS: dict[str, str] = {
                "h_external。固体层按壁厚+导热串联导热。",
     "friction_option": "colebrook = Colebrook-White 近似（层流 64/Re、"
                        "过渡线性插值、湍流 Swamee-Jain）；fixed = 湍流 "
-                       "定值 f_turbulent（层流/过渡同 colebrook）。",
+                       "定值 f_turbulent（层流/过渡同 colebrook）；"
+                       "loss_k = 总损失系数 K（FM Compressible Flow "
+                       "Loss Coefficient，Δp=K·ρv²/2 替代摩擦，需填 "
+                       "loss_coefficient）。",
+    "loss_coefficient": "总损失系数 K [-]（FM Compressible Flow Loss "
+                        "Coefficient）：Δp = K·ρv²/2，替代摩擦模型；"
+                        "仅 friction_option=loss_k 时使用，实验/CFD "
+                        "给定总损失时填入。",
     "direction": "inject = 向网络注入流量；extract = 从网络抽出流量。",
     "pressure_type": "total = 绝对总压口径（滞止容器，FM 惯例）；"
                      "static = 静压口径。",
