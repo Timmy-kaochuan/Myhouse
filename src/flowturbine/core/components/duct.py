@@ -505,9 +505,42 @@ class InternalDuct(Component):
         mdot: 质量流量幅值 [kg/s]（方向由 reverse 表达）。
         返回 dict：p_out/t0_out/t_s_out/v_out/rho_out/re_avg/f_avg/
         h_avg/nu_avg/q_wall/profile。
+
+        损失系数 K 口径（选项 3）不走行进：FM 以代数式
+        Δp = K·½ρ(T0,p1)·v² 处理整管压差（无进口动压头、无沿程
+        物性变化与加速项，v 按进口物性），报告数值自洽于此口径。
+        传热仍由 march_thermal 的行进积分承担。
         """
+        if self.friction_option == _FRIC_LOSS_K:
+            return self._march_loss_k(p1, t01, mdot, fluid, reverse)
         return self._march(p1, t01, mdot, fluid, reverse=reverse,
                            thermal=False)
+
+    def _march_loss_k(self, p1: float, t01: float, mdot: float, fluid,
+                      reverse: bool = False) -> dict:
+        """K 口径代数解：p_out = p1 − K·½ρ_in·v²（ρ_in 按进口物性）。"""
+        gas = is_gas(fluid)
+        area = self.area_at(0.0 if not reverse else self.length)
+        if gas:
+            rho = p1 / (fluid.gas_constant * t01)
+        else:
+            rho = fluid.density
+        v = mdot / (rho * area) if mdot > 0 else 0.0
+        dp_f = self.loss_coefficient * rho * v * v / 2.0
+        cp = fluid.cp
+        t_s = t01 - v * v / (2.0 * cp)
+        p_out = p1 - dp_f
+        re = rho * v * self._diameter_at(0.0) / fluid.viscosity \
+            if mdot > 0 else 0.0
+        return {
+            "p_out": p_out, "t0_out": t01, "t_s_out": t_s, "v_out": v,
+            "rho_out": rho, "rho_in": rho,
+            "re_avg": re, "f_avg": 0.0,
+            "h_avg": 0.0, "nu_avg": 0.0, "q_wall": 0.0,
+            "reverse": reverse,
+            "profile": [[0.0, p1, t01, t_s, v],
+                        [self.length, p_out, t01, t_s, v]],
+        }
 
     def march_thermal(self, flow_rate: float, t_in: float, p_in: float,
                       fluid_name: str,

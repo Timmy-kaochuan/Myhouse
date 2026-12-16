@@ -555,7 +555,12 @@ class SteadySolver:
         def _port2(m: float) -> tuple[float, dict]:
             """给定质量流量的出口端口静压与行进剖面。"""
             ps1 = p1
-            if boundary_in:
+            # 损失系数 K 口径（FM Compressible Flow Loss Coefficient）：
+            # FM 以 Δp = K·½ρV² 代数口径处理整管压差，进口动压头不计入
+            # 驱动（报告数值自洽：150 Pa = 0.4336·½·12.87·7.34²），故跳过
+            # 滞止换算，节点总压直接作为行进起点静压。
+            loss_k = getattr(comp, "friction_option", None) == "loss_k"
+            if boundary_in and not loss_k:
                 # 进口滞止换算：Ps = P0 − ½ρV²（V 由连续性自洽）
                 a1 = comp.area_at(0.0 if not reverse else comp.length)
                 for _ in range(8):
