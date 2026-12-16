@@ -369,20 +369,26 @@ class SteadySolver:
     # ---------------------------------------------------------------- 可压缩
 
     def _setup_compressible(self) -> None:
-        """参考总温与壅塞集合：单一总温边界（节点或源元件）作进口总温。
+        """参考总温：源元件 total_temperature 优先，其次节点给定值。
 
-        节点 props 与源元件的 total_temperature 常为同一给定值的两种
-        存法（面板留空=继承节点值，显式填写=与节点一致），按数值去重
-        后仍唯一才采用；去重后仍有多个不同值则口径不定，退回工质温度。
+        FM 语义中进气温度由源元件给定（Source: Pressure 的 Constant
+        Temperature）；节点 total_temperature 是面板快捷输入。两者并存
+        且数值不同时，以更具体的源元件值为准覆盖节点值（热求解器播种
+        同此优先级），节点旧值无需手动清除。同类多个不同值并存则口径
+        不定，逐级退回：源值唯一 > 节点值唯一 > 工质温度。
         """
-        t0s = [float(props["total_temperature"])
-               for props in self.network.nodes.values()
-               if props.get("total_temperature") is not None]
-        t0s += [float(c.total_temperature)
-                for c in self.network.components.values()
-                if getattr(c, "total_temperature", None) is not None]
-        unique = {round(t, 6) for t in t0s}
-        self._t0_ref = unique.pop() if len(unique) == 1 else self.fluid.temperature
+        src_t0s = {round(float(c.total_temperature), 6)
+                   for c in self.network.components.values()
+                   if getattr(c, "total_temperature", None) is not None}
+        node_t0s = {round(float(props["total_temperature"]), 6)
+                    for props in self.network.nodes.values()
+                    if props.get("total_temperature") is not None}
+        if len(src_t0s) == 1:
+            self._t0_ref = src_t0s.pop()
+        elif len(node_t0s) == 1:
+            self._t0_ref = node_t0s.pop()
+        else:
+            self._t0_ref = self.fluid.temperature
         self._choked = set()
         self._q_local = {}
         self._dp_rot = {}

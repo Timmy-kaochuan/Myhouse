@@ -190,6 +190,37 @@ def test_t0_ref_dedup_node_and_source_same_value():
     assert math.isclose(m, m_ref, rel_tol=1e-9)
 
 
+def test_t0_ref_source_overrides_stale_node_value():
+    """源元件 total_temperature 与节点值不同：源值覆盖节点旧值（回归）。
+
+    用户在源元件面板填新温度而节点残留旧值时，水力参考总温应以
+    源元件值为准（FM 语义：进气温度由 Source: Pressure 的 Constant
+    Temperature 给定），节点值无需手动清除。旧实现两者并存即退回
+    工质温度 293.15 K，比节点旧值错得更远。
+    """
+    from flowturbine.core.components import Orifice
+
+    def build(node_temp, source_temp):
+        net = Network()
+        net.add_node("a", total_pressure=1093000.0,
+                     total_temperature=node_temp)
+        net.add_node("b")
+        net.add_component(Orifice("F1", "a", "b", diameter=0.007, Cd=0.8))
+        net.add_component(PressureSource("PS1", "a", pressure=1093000.0,
+                                         pressure_type="total",
+                                         total_temperature=source_temp))
+        net.add_component(PressureSource("PS2", "b", pressure=1092800.0,
+                                         pressure_type="static"))
+        return net
+
+    s = SteadySolver(build(680.3, 287.99), Fluid("Air", 293.15))
+    s._setup_compressible()
+    assert s._t0_ref == 287.99        # 源值覆盖节点旧值 680.3
+    s2 = SteadySolver(build(680.3, None), Fluid("Air", 293.15))
+    s2._setup_compressible()
+    assert s2._t0_ref == 680.3        # 源未填时用节点值
+
+
 # ------------------------------------------------------------ 传热
 
 def test_flow_source_injection_temperature_seeds_node():
