@@ -64,16 +64,34 @@ class FlowSource:
 
 
 class PressureSource:
-    """压力源：给定压力+温度，流量由节点连续性反算（FM Source: Pressure）。"""
+    """压力源：给定压力+温度，流量由节点连续性反算（FM Source: Pressure）。
+
+    静压口径的 Reference Diameter 语义（FM 手册 p.2588-2589）：
+
+    - reference_diameter 未设：给定静压 = 相邻元件臂内静压，
+      节点压力被钉死为给定值（与压力边界节点一致）；
+    - reference_diameter 已设：给定静压定义在**源内参考截面**上
+      （按参考直径换算圆截面面积 A_ref），流体被源吸走/注入时在
+      源口以 v_ref = Q/A_ref 流动，节点压力 = 源内静压 + 源臂速度头：
+
+          p_node = p_s + ½·ρ·(Q/A_ref)²
+
+      即节点钳位的是"参考截面滞止压力"，速度头随流量变（FM 实测：
+      下游吸入源 +20/+50 Pa 偏移，反推 D_ref ≈ 15/25 mm，见
+      docs/fm_manual_notes.md §2）。ρ 按源温度物性评估。
+    """
 
     single_port = True
 
     def __init__(self, component_id: str, upstream: str, downstream=None,
                  pressure: float = 101325.0, pressure_type: str = "total",
                  total_temperature: float | None = None,
-                 temperature: float | None = None) -> None:
+                 temperature: float | None = None,
+                 reference_diameter: float | None = None) -> None:
         if downstream is not None:
             raise ValueError("压力源为单端口元件，不接受下游节点")
+        if reference_diameter is not None and reference_diameter <= 0:
+            raise ValueError("reference_diameter 须 >0（留空 = 臂内静压口径）")
         self.component_id = component_id
         self.upstream = upstream        # 连接节点
         self.downstream = None
@@ -84,8 +102,17 @@ class PressureSource:
                                   else float(total_temperature))  # [K]
         self.temperature = (None if temperature is None
                             else float(temperature))            # [K]（液体）
+        self.reference_diameter = (None if reference_diameter is None
+                                   else float(reference_diameter))  # [m]
 
     def source_temperature(self, is_gas: bool) -> float | None:
         """源温度 [K]：气体取总温，液体取温度；未给定返回 None。"""
         t = self.total_temperature if is_gas else self.temperature
         return t
+
+    @property
+    def reference_area(self) -> float | None:
+        """参考截面面积 [m²]（FM 按圆截面换算）；未设返回 None。"""
+        if self.reference_diameter is None:
+            return None
+        return 3.141592653589793 * self.reference_diameter ** 2 / 4.0

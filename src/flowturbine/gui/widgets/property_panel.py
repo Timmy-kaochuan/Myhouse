@@ -119,6 +119,9 @@ _OPTIONAL_HINTS = {
     "t_gas_external": "仅 BC4=external_gas 需填写",
     "total_temperature": "留空 = 用网络参考总温（气体总温口径）",
     "temperature": "留空 = 用网络进口温度（液体）",
+    "reference_diameter":
+        "静压口径专用（FM Reference Diameter）：留空 = 臂内静压；"
+        "填写后节点压力 = 给定静压 + 源臂速度头",
 }
 
 

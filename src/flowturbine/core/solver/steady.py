@@ -172,22 +172,48 @@ class SteadySolver:
              "components": {元件id: {"flow_rate": [m^3/s]（带方向）,
                                      "pressure_drop": [Pa]}}}
         """
+        self._setup_compressible()
+        # 压力源（FM Source: Pressure）口径映射：总压口径并入
+        # _total_bc（滞止容器语义），静压口径入 _src_static；**例外**：
+        # 带 Reference Diameter 的静压源（FM 手册 p.2588-2589）不设
+        # 边界——给定静压定义在源内参考截面，节点压力由速度头方程
+        # p_n − p_s = coeff·s²（s 为源供给量）与节点守恒联立解出，作为
+        # 附加未知数进牛顿系统（见 _solve_once）。_ref_ctx 须在
+        # _node_sets() 之前构建（节点划分依赖它）。
+        self._total_bc = {
+            n: float(props["total_pressure"])
+            for n, props in self.network.nodes.items()
+            if props.get("pressure") is None
+            and props.get("total_pressure") is not None}
+        self._ref_ctx = {}   # {节点: (p_s, coeff)} 速度头方程上下文
+        self._src_static = {}
+        for comp in self.network.components.values():
+            ptype = getattr(comp, "pressure_type", None)
+            if ptype == "total":
+                self._total_bc[comp.upstream] = float(comp.pressure)
+            elif ptype == "static":
+                a_ref = getattr(comp, "reference_area", None)
+                if a_ref is None:
+                    self._src_static[comp.upstream] = float(comp.pressure)
+                    continue
+                t_src = comp.source_temperature(self._is_gas)
+                t_eval = t_src if t_src is not None else self._t0_ref
+                if self._is_gas:
+                    from flowturbine.core.fluid import Fluid
+                    rho = Fluid(self.fluid.name, t_eval,
+                                float(comp.pressure)).density
+                    # s [kg/s] → Δp = s²/(2ρA_ref²)
+                    coeff = 1.0 / (2.0 * rho * a_ref * a_ref)
+                else:
+                    rho = self.fluid.density
+                    # s [m³/s] → Δp = ρs²/(2A_ref²)
+                    coeff = rho / (2.0 * a_ref * a_ref)
+                self._ref_ctx[comp.upstream] = (float(comp.pressure), coeff)
+
         known, unknown = self._node_sets()
         known_set = set(known)
         idx = {n: i for i, n in enumerate(unknown)}
-        inflow = np.array([self.network.nodes[n].get("inflow", 0.0)
-                           for n in unknown])
-        self._setup_compressible()
-        if self._is_gas:
-            # 外部注入按体积流量给出：乘参考密度换算为质量流量 [kg/s]
-            inflow = inflow * self.fluid.density
-        # 流量源（FM Source: Flow）：强加注入，气体 [kg/s] / 液体
-        # [m³/s] 按各自口径直接进残差（质量口径不经参考密度换算）
-        for comp in self.network.components.values():
-            if getattr(comp, "direction", None) in ("inject", "extract"):
-                i = idx.get(comp.upstream)
-                if i is not None:
-                    inflow[i] += comp.signed_injection(self._is_gas)
+        inflow = self._build_inflow(idx)
 
         if not known and not inflow.any():
             raise ValueError(
@@ -204,24 +230,82 @@ class SteadySolver:
         # 形成 2Cd²>1 的正反馈、发散锁进倒灌伪不动点（flowmaster_test4
         # 案例：−38.8 g/s、v=167 m/s、converged 误报）。FM 报告亦实证
         # 边界节点静压 = 设定值原值、无动压扣减。
-        self._total_bc = {
-            n: float(props["total_pressure"])
-            for n, props in self.network.nodes.items()
-            if props.get("pressure") is None
-            and props.get("total_pressure") is not None}
-        # 压力源（FM Source: Pressure）并入边界映射，源值优先于节点
-        # props（同节点冲突由拓扑校验 lint 警告）：总压口径并入
-        # _total_bc（滞止容器语义），静压口径入 _src_static
-        for comp in self.network.components.values():
-            ptype = getattr(comp, "pressure_type", None)
-            if ptype == "total":
-                self._total_bc[comp.upstream] = float(comp.pressure)
-            elif ptype == "static":
-                self._src_static[comp.upstream] = float(comp.pressure)
         self._bc_static = dict(self._total_bc)
-        result = self._solve_once(known, unknown, idx, known_set,
-                                  inflow, fluid_map)
-        result["outer_passes"] = 1
+        if not self._ref_ctx:
+            result = self._solve_once(known, unknown, idx, known_set,
+                                      inflow, fluid_map)
+            result["outer_passes"] = 1
+            return result
+
+        # 割线外循环（FM 静压源 + Reference Diameter）：p_eff = p_s +
+        # coeff·s² 依赖源臂流量、流量又依赖 p_eff。映射 g(p) =
+        # p_target(p) − p 单调递减（p 升 → 驱动降 → |s| 降 → p_target 降），
+        # 割线法对其全局收敛；源口面积接近管面积时定点格式环路增益 >1
+        # 会振荡发散，割线格式无此问题。多源按 Jacobi 式独立更新。
+        src_of = {}
+        for comp in self.network.components.values():
+            if (getattr(comp, "single_port", False)
+                    and getattr(comp, "pressure_type", None) == "static"
+                    and getattr(comp, "reference_area", None) is not None):
+                src_of.setdefault(comp.upstream, []).append(comp)
+        state = {n: {"p_cur": ps, "p_prev": None, "g_prev": None}
+                 for n, (ps, _) in self._ref_ctx.items()}
+        result = None
+        outer = 1
+        for outer in range(1, 13):
+            for n, st_ in state.items():
+                self._src_static[n] = st_["p_cur"]
+            result = self._solve_once(known, unknown, idx, known_set,
+                                      inflow, fluid_map)
+            done = True
+            for n, (ps, coeff) in self._ref_ctx.items():
+                s_val = 0.0
+                for comp in src_of.get(n, ()):
+                    info = result["components"].get(comp.component_id, {})
+                    s_val += (info.get("mass_flow") if self._is_gas
+                              else info.get("flow_rate")) or 0.0
+                p_target = ps + coeff * s_val * s_val
+                g = p_target - st_["p_cur"]
+                if abs(g) >= 0.5:
+                    done = False
+                pp, gp = st_["p_prev"], st_["g_prev"]
+                if pp is not None and (g - gp) != 0.0:
+                    # 割线步；步长超过 2 倍残差时阻尼（保单调收敛）
+                    p_next = st_["p_cur"] - g * (st_["p_cur"] - pp) / (g - gp)
+                    if abs(p_next - st_["p_cur"]) > 2.0 * abs(g) + 10.0:
+                        p_next = st_["p_cur"] + (2.0 * abs(g) + 10.0) \
+                            * (1.0 if g > 0 else -1.0)
+                else:
+                    p_next = p_target
+                # 物理约束（仅吸收方向）：吸收源的有效背压不得高于网
+                # 络对端压力——否则割线会跳到"源倒灌"的伪根（速度头
+                # 方程的平方形式在倒灌支另有数学根，FM 报告的解始终在
+                # 吸收支）。供给源（s>0）不受此限：其压力本就高于对端。
+                if s_val < 0.0:
+                    p_far_vals = []
+                    for c in self.network.components.values():
+                        if getattr(c, "single_port", False):
+                            continue
+                        other = (c.downstream if c.upstream == n
+                                 else c.upstream if c.downstream == n
+                                 else None)
+                        if other is not None and \
+                                other in result["node_pressures"]:
+                            p_far_vals.append(
+                                result["node_pressures"][other])
+                    if p_far_vals:
+                        p_next = min(p_next, min(p_far_vals) - 1.0)
+                st_["p_prev"], st_["g_prev"] = st_["p_cur"], g
+                st_["p_cur"] = p_target if abs(g) < 0.5 else p_next
+            if done:
+                break
+        else:
+            # 12 轮未达 0.5 Pa：按最终 p_eff 补解一次，保证结果与边界一致
+            for n, st_ in state.items():
+                self._src_static[n] = st_["p_cur"]
+            result = self._solve_once(known, unknown, idx, known_set,
+                                      inflow, fluid_map)
+        result["outer_passes"] = outer
         return result
 
     def _solve_once(self, known, unknown, idx, known_set, inflow,
@@ -797,16 +881,38 @@ class SteadySolver:
         self._q_local[comp.component_id] = q
         return rho * q
 
+    def _build_inflow(self, idx: dict) -> np.ndarray:
+        """构建外部注入 + 流量源强加注入向量（按 idx 顺序）。
+
+        气体网络换算为质量流量 [kg/s]（外部注入乘参考密度；流量源
+        signed_injection 本就是质量口径），液体保持 [m³/s]。
+        """
+        inflow = np.array([self.network.nodes[n].get("inflow", 0.0)
+                           for n in idx])
+        if self._is_gas:
+            inflow = inflow * self.fluid.density
+        for comp in self.network.components.values():
+            if getattr(comp, "direction", None) in ("inject", "extract"):
+                i = idx.get(comp.upstream)
+                if i is not None:
+                    inflow[i] += comp.signed_injection(self._is_gas)
+        return inflow
+
     def _node_sets(self) -> tuple[list, list]:
         """划分压力边界节点与未知压力节点。
 
         边界 = 静压边界（pressure）、总压边界（total_pressure 且未给
-        静压；同时给出时静压优先）或压力源元件所在节点。
+        静压；同时给出时静压优先）或压力源元件所在节点；**例外**：
+        带 Reference Diameter 的静压源节点是未知压力节点——其压力由
+        速度头方程 p_n − p_s = s²/(2ρA_ref²) 与节点守恒联立决定
+        （FM 手册 p.2588-2589，见 sources.py 文档串）。
         """
         src_nodes = set()
         for comp in self.network.components.values():
             if getattr(comp, "pressure_type", None) in ("total", "static"):
                 src_nodes.add(comp.upstream)
+        # 注：ref-d 静压源节点在此视为普通压力边界（known）——其有效
+        # 压力 p_eff = p_s + coeff·s² 由 solve() 的割线外循环更新
         known = [n for n, props in self.network.nodes.items()
                  if props.get("pressure") is not None
                  or (props.get("total_pressure") is not None

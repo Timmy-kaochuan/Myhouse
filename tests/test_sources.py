@@ -160,6 +160,60 @@ def test_pressure_source_total_overrides_node_props():
     assert "bc_conflict" in kinds
 
 
+def test_pressure_source_reference_diameter_velocity_head():
+    """静压源 + Reference Diameter：节点压力 = 给定静压 + 源臂速度头。
+
+    FM 手册 p.2588-2589 口径（docs/fm_manual_notes.md §2）：给定静压
+    定义在源内参考截面，流体加速进入源口，节点侧静压高出一个速度头
+    p_node − p_s = s²/(2ρA_ref²)。数值验证（FM 实测反推 D_ref≈25mm，
+    偏移 +50 Pa）与级联解析（D_ref→0 时流量退化为纯速度头节流）。
+    """
+    from flowturbine.core.components import InternalDuct
+
+    net = Network()
+    net.add_node("n1", total_pressure=1093000.0, total_temperature=287.99)
+    net.add_node("n2")
+    net.add_component(InternalDuct("D1", "n1", "n2", length=0.159,
+        flow_area=1.76e-4, hydraulic_diameter=0.02, heat_bc="wall_inner",
+        t_wall_inner=1073.15, friction_option="loss_k",
+        loss_coefficient=0.4336))
+    net.add_component(PressureSource("PS1", "n1", pressure=1093000.0,
+                                     pressure_type="total",
+                                     total_temperature=287.99))
+    net.add_component(PressureSource("PS2", "n2", pressure=1092800.0,
+                                     pressure_type="static",
+                                     reference_diameter=0.025))
+    base = Fluid("Air", 293.15, 1093000.0)
+    r = SteadySolver(net, base).solve()
+    assert r["converged"]
+    m = r["components"]["D1"]["mass_flow"]
+    # FM 同事算例：ṁ=16.6 g/s（同参数），口径带宽内
+    assert abs(m * 1000 - 16.6) / 16.6 < 0.05
+    # 速度头为正偏移：节点压力高于源给定静压
+    assert r["node_pressures"]["n2"] > 1092800.0
+    # 速度头方程自洽：p_n − p_s = s²/(2ρA_ref²)
+    s2 = r["components"]["PS2"]["mass_flow"]
+    rho = Fluid("Air", 287.99, 1092800.0).density
+    a_ref = math.pi * 0.025 ** 2 / 4
+    dp_head = s2 * s2 / (2.0 * rho * a_ref ** 2)
+    assert math.isclose(r["node_pressures"]["n2"] - 1092800.0,
+                        dp_head, rel_tol=1e-6)
+
+
+def test_pressure_source_reference_diameter_none_unchanged():
+    """不设 Reference Diameter：行为与旧版完全一致（钉死节点静压）。"""
+    net = Network()
+    net.add_node("a", total_pressure=4e5, total_temperature=500.0)
+    net.add_node("b")
+    net.add_component(Pipe("P1", "a", "b", length=2.0, diameter=0.05,
+                           roughness=4.6e-5))
+    net.add_component(PressureSource("PS2", "b", pressure=3.8e5,
+                                     pressure_type="static"))
+    r = SteadySolver(net, _water()).solve()
+    assert r["converged"]
+    assert math.isclose(r["node_pressures"]["b"], 3.8e5, rel_tol=1e-12)
+
+
 def test_t0_ref_dedup_node_and_source_same_value():
     """节点与源元件同填同一 total_temperature：去重后取该值（回归）。
 
@@ -301,7 +355,8 @@ def test_sources_serialize_roundtrip(tmp_path):
                                  direction="extract", total_temperature=700.0))
     net.add_component(PressureSource("PS0", "n1", pressure=4.2e5,
                                      pressure_type="static",
-                                     temperature=300.0))
+                                     temperature=300.0,
+                                     reference_diameter=0.025))
     net.add_component(Pipe("P1", "n0", "n1", length=1.0, diameter=0.03,
                            roughness=4.6e-5))
     path = str(tmp_path / "sources.ftproj.json")
@@ -314,6 +369,7 @@ def test_sources_serialize_roundtrip(tmp_path):
     ps = net1.components["PS0"]
     assert ps.pressure == 4.2e5 and ps.pressure_type == "static"
     assert ps.temperature == 300.0 and ps.total_temperature is None
+    assert ps.reference_diameter == 0.025
     # 求解行为往返一致
     air = _air()
     r0 = SteadySolver(net, air).solve()
@@ -323,7 +379,7 @@ def test_sources_serialize_roundtrip(tmp_path):
 
 
 def test_source_rejects_downstream_and_negative_flow():
-    """单端口元件拒绝下游节点；流量幅值非负。"""
+    """单端口元件拒绝下游节点；流量幅值非负；参考直径须为正。"""
     with pytest.raises(ValueError):
         FlowSource("FS", "a", "b")
     with pytest.raises(ValueError):
@@ -332,6 +388,8 @@ def test_source_rejects_downstream_and_negative_flow():
         FlowSource("FS", "a", mass_flow=-1.0)
     with pytest.raises(ValueError):
         FlowSource("FS", "a", direction="wrong")
+    with pytest.raises(ValueError):
+        PressureSource("PS", "a", reference_diameter=0.0)
 
 
 def test_source_default_params_constructible():
