@@ -6,11 +6,16 @@
   网络其余部分反算；注入流自带温度（气体为总温口径）——补齐节点
   inflow 注入无法指定注入温度的缺口（多温注入，如引气入主流）。
 - PressureSource 压力源（FM Source: Pressure）：给定压力与温度，
-  流量由节点连续性反算；压力可按绝对总压或静压口径给定。
+  流量由节点连续性反算；压力可按绝对总压或静压口径给定。静压口径
+  可另给 reference_diameter（FM Reference Diameter）：源给定静压位于
+  参考直径截面，节点腔室总压 = p_s + ½ρ(Q/A_ref)²（Q 为源供给量，
+  求解器外循环自洽），复现 FM 报告"节点值 = 源给定 + 源臂速度头"。
 
 与边界节点的分工：压力源是"元件化"的压力边界（画布可见、结果独立
 展示、温度随源给定），求解语义与压力边界节点一致。
 """
+
+import math
 
 _DIRECTIONS = ("inject", "extract")
 _PRESSURE_TYPES = ("total", "static")
@@ -71,7 +76,8 @@ class PressureSource:
     def __init__(self, component_id: str, upstream: str, downstream=None,
                  pressure: float = 101325.0, pressure_type: str = "total",
                  total_temperature: float | None = None,
-                 temperature: float | None = None) -> None:
+                 temperature: float | None = None,
+                 reference_diameter: float | None = None) -> None:
         if downstream is not None:
             raise ValueError("压力源为单端口元件，不接受下游节点")
         self.component_id = component_id
@@ -84,6 +90,27 @@ class PressureSource:
                                   else float(total_temperature))  # [K]
         self.temperature = (None if temperature is None
                             else float(temperature))            # [K]（液体）
+        # FM Reference Diameter [m]（仅静压口径生效）：给定后节点腔室
+        # 总压 = p_s + ½ρ(Q/A_ref)²，Q 为源供给量（求解器外循环自洽）
+        self.reference_diameter = (None if reference_diameter is None
+                                   else float(reference_diameter))
+        if self.reference_diameter is not None \
+                and self.reference_diameter <= 0.0:
+            raise ValueError(
+                f"{component_id}: reference_diameter 必须为正（m），"
+                f"得到 {reference_diameter!r}")
+        if self.reference_diameter is not None \
+                and self.pressure_type != "static":
+            raise ValueError(
+                f"{component_id}: reference_diameter 仅静压口径"
+                f"（pressure_type='static'）生效，当前为 {self.pressure_type!r}，"
+                "总压口径本身即滞止值，请删除 reference_diameter 或改口径")
+
+    def reference_area(self) -> float | None:
+        """参考直径截面积 [m²]：未给定 reference_diameter 返回 None。"""
+        if self.reference_diameter is None:
+            return None
+        return 0.25 * math.pi * self.reference_diameter ** 2
 
     def source_temperature(self, is_gas: bool) -> float | None:
         """源温度 [K]：气体取总温，液体取温度；未给定返回 None。"""

@@ -168,6 +168,8 @@ class SteadySolver:
         返回:
             {"converged": bool, "iterations": int, "residual": [m³/s]
              （气体为 kg/s，见 __init__.tol）,
+             "outer_passes": int（参考直径静压源外循环网络求解次数，
+              无参考直径源时为 1）,
              "node_pressures": {节点id: [Pa]},
              "components": {元件id: {"flow_rate": [m^3/s]（带方向）,
                                      "pressure_drop": [Pa]}}}
@@ -211,17 +213,133 @@ class SteadySolver:
             and props.get("total_pressure") is not None}
         # 压力源（FM Source: Pressure）并入边界映射，源值优先于节点
         # props（同节点冲突由拓扑校验 lint 警告）：总压口径并入
-        # _total_bc（滞止容器语义），静压口径入 _src_static
+        # _total_bc（滞止容器语义），静压口径入 _src_static；带
+        # reference_diameter 的静压源节点压力不是定值（p_eff = p_s +
+        # ½ρ(Q/A_ref)² 随源供给量自洽），单独收集走外循环
+        self._ref_srcs = {}
         for comp in self.network.components.values():
             ptype = getattr(comp, "pressure_type", None)
             if ptype == "total":
                 self._total_bc[comp.upstream] = float(comp.pressure)
             elif ptype == "static":
-                self._src_static[comp.upstream] = float(comp.pressure)
+                if getattr(comp, "reference_diameter", None):
+                    self._ref_srcs[comp.upstream] = comp
+                else:
+                    self._src_static[comp.upstream] = float(comp.pressure)
         self._bc_static = dict(self._total_bc)
-        result = self._solve_once(known, unknown, idx, known_set,
-                                  inflow, fluid_map)
-        result["outer_passes"] = 1
+        if not self._ref_srcs:
+            result = self._solve_once(known, unknown, idx, known_set,
+                                      inflow, fluid_map)
+            result["outer_passes"] = 1
+            return result
+        return self._solve_ref_sources(known, unknown, idx, known_set,
+                                       inflow, fluid_map)
+
+    def _ref_dyn_head(self, comp, supply: float) -> float:
+        """参考直径截面动压头 [Pa]：½ρ(Q/A_ref)²；倒灌（供给 ≤ 0）clamp 0。
+
+        注入支：液体用参考密度；气体按参考截面当地密度内环定点
+        （总温 T0、静温 T0 − v²/2cp），与孔板 arm1 动压同式。FM
+        Source: Pressure 静压口径 Reference Diameter 语义：源给定
+        静压位于参考直径截面，节点腔室总压 = p_s + 动压头（复现
+        FM 报告"节点值 = 源给定 + 源臂速度头"）。
+
+        倒灌支 clamp 为 0：FM 静压源吸收时节点按设定静压处理
+        （报告实证静压边界节点 = 设定值原值），且吸收减速增压属
+        源臂内部语义，网络侧不再叠加；clamp 同时使 g 在倒灌支上
+        线性化（g = p − p_s），防止割线探针跨 inject/extract kink
+        失真。
+        """
+        a_ref = comp.reference_area()
+        if supply <= 0.0 or not a_ref:
+            return 0.0
+        if not self._is_gas:
+            v = supply / a_ref
+            return 0.5 * self.fluid.density * v * v
+        rho = self.fluid.density
+        for _ in range(20):
+            v = supply / (rho * a_ref)
+            head = 0.5 * rho * v * v
+            t_loc = max(self._t0_ref - v * v / (2.0 * self.fluid.cp), 30.0)
+            rho_new = (comp.pressure + head) / (
+                self.fluid.gas_constant * t_loc)
+            if abs(rho_new - rho) <= 1e-6 * max(rho, 1e-12):
+                rho = rho_new
+                break
+            rho = rho_new  # 内环增益 ~ d(ρ_new)/dρ < 0.01，无阻尼直收敛
+        v = supply / (rho * a_ref)
+        return 0.5 * rho * v * v
+
+    def _solve_ref_sources(self, known, unknown, idx, known_set,
+                           inflow, fluid_map) -> dict:
+        """参考直径静压源外循环：p_eff = p_s + ½ρ(Q/A_ref)² 自洽。
+
+        源供给量 Q 由整网收敛解反算（节点连续性），Q 依赖 p_eff、
+        p_eff 又依赖 Q——不动点；网络导纳大（粗短管道）时定点增益
+        d(head)/dQ · dQ/dp 可过 1，普通定点迭代振荡发散，改对
+        g(p) = p − p_s − head(Q_net(p)) 按源割线求根（每次探针一次
+        完整网络求解，热启动复用收敛解使探针廉价）。割线越界
+        （p < p_s，动压头非负故根不低于 p_s）回退定点预报。
+
+        多源时逐源 Gauss-Seidel：其余源保持当前 p_eff；每轮后做
+        联合终解并校验全部源的自洽残差，达标即停（单源首轮即收敛，
+        多源通常 1-2 轮）。result["outer_passes"] 为外循环网络求解
+        总次数。
+        """
+        eff = {nid: float(c.pressure) for nid, c in self._ref_srcs.items()}
+        tol = max(1e-4, 1e-9 * max(abs(float(c.pressure))
+                                   for c in self._ref_srcs.values()))
+        n_solves = 0
+        result: dict = {}
+        for _pass in range(6):
+            for nid, comp in self._ref_srcs.items():
+                p_s = float(comp.pressure)
+                key = "mass_flow" if self._is_gas else "flow_rate"
+
+                def _supply(p_eff: float) -> tuple[float, dict]:
+                    nonlocal n_solves
+                    self._src_static[nid] = p_eff
+                    r = self._solve_once(known, unknown, idx, known_set,
+                                         inflow, fluid_map)
+                    n_solves += 1
+                    return r["components"][comp.component_id][key], r
+
+                p_prev, g_prev = eff[nid], None
+                p_cur = eff[nid]
+                for _it in range(12):
+                    q, _r = _supply(p_cur)
+                    head = self._ref_dyn_head(comp, q)
+                    g = p_cur - p_s - head
+                    if abs(g) <= tol:
+                        break
+                    if g_prev is not None and g != g_prev:
+                        p_new = p_cur - g * (p_cur - p_prev) / (g - g_prev)
+                        if not math.isfinite(p_new) or p_new < p_s:
+                            p_new = p_s + head  # 割线越界：回退定点预报
+                    else:
+                        p_new = p_s + head
+                    p_prev, g_prev = p_cur, g
+                    p_cur = p_new
+                eff[nid] = p_cur
+            # 联合终解：所有源同时置于最终 p_eff，校验自洽残差
+            for nid, comp in self._ref_srcs.items():
+                self._src_static[nid] = eff[nid]
+            result = self._solve_once(known, unknown, idx, known_set,
+                                      inflow, fluid_map)
+            n_solves += 1
+            worst = 0.0
+            for nid, comp in self._ref_srcs.items():
+                key = "mass_flow" if self._is_gas else "flow_rate"
+                q = result["components"][comp.component_id][key]
+                worst = max(worst, abs(eff[nid] - float(comp.pressure)
+                                       - self._ref_dyn_head(comp, q)))
+            if worst <= 10.0 * tol:
+                break
+        result["outer_passes"] = n_solves
+        # 外循环自洽标记：增益 > 1 的不适定用法（参考截面远小于连接
+        # 管道且驱动充裕，物理上对应参考截面壅塞）无有限解，逐源割线
+        # 与联合终解始终不吻合——显式标记而非静默给出不自洽结果
+        result["ref_source_converged"] = worst <= 10.0 * tol
         return result
 
     def _solve_once(self, known, unknown, idx, known_set, inflow,
@@ -346,9 +464,13 @@ class SteadySolver:
                         s -= f2
             m = s if self._is_gas else s * rho_ref
             q = s if not self._is_gas else (s / rho_ref if rho_ref else 0.0)
-            components[comp.component_id] = {
-                "flow_rate": q, "mass_flow": m,
-                "pressure_drop": 0.0, "dp_rotation": 0.0}
+            info = {"flow_rate": q, "mass_flow": m,
+                    "pressure_drop": 0.0, "dp_rotation": 0.0}
+            if getattr(comp, "reference_diameter", None) is not None:
+                # 参考直径静压源：有效节点压力 = p_s + 动压头（外循环
+                # 自洽值），与源给定值区分展示
+                info["pressure_eff"] = float(node_pressures[nid])
+            components[comp.component_id] = info
 
         return {
             "converged": converged,

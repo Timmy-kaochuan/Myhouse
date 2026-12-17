@@ -49,7 +49,7 @@ _UNITS = {
     "wall_conductivity": "W/(m·K)", "nu_a": "-", "nu_b": "-", "nu_c": "-",
     "mass_flow": "kg/s", "volume_flow": "m³/s", "pressure": "Pa",
     "total_temperature": "℃", "temperature": "℃", "pressure_type": "-",
-    "direction": "-",
+    "direction": "-", "reference_diameter": "m",
 }
 
 # 构造函数无默认值的数值参数（新建元件时的 GUI 兜底值）。
@@ -99,6 +99,11 @@ _TOOLTIPS: dict[str, str] = {
     "direction": "inject = 向网络注入流量；extract = 从网络抽出流量。",
     "pressure_type": "total = 绝对总压口径（滞止容器，FM 惯例）；"
                      "static = 静压口径。",
+    "reference_diameter": "FM Source: Pressure 静压口径 Reference "
+                          "Diameter [m]：源给定静压位于该直径截面，"
+                          "节点腔室总压 = p_s + ½ρ(Q/A_ref)²（Q 为源"
+                          "供给量，求解器自洽），对应 FM 报告节点值 "
+                          "= 源给定 + 源臂速度头。仅静压口径生效。",
 }
 
 # 工质下拉框常用选项（CoolProp 名称）：叶片冷却空气侧 + 液体侧
@@ -119,6 +124,7 @@ _OPTIONAL_HINTS = {
     "t_gas_external": "仅 BC4=external_gas 需填写",
     "total_temperature": "留空 = 用网络参考总温（气体总温口径）",
     "temperature": "留空 = 用网络进口温度（液体）",
+    "reference_diameter": "留空 = 纯静压（节点 = 设定值，无动压自反馈）",
 }
 
 

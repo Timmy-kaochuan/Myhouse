@@ -275,6 +275,212 @@ def test_pressure_source_temperature_is_boundary_source():
     assert tr.node_temperatures["n0"] == pytest.approx(650.0, rel=1e-9)
 
 
+# ---------------------------------------------- 压力源参考直径（FM Reference Diameter）
+
+def test_pressure_source_ref_diameter_self_consistent():
+    """参考直径静压源：节点值 = p_s + ½ρ(Q/A_ref)² 精确自洽（液体）。
+
+    FM Source: Pressure 静压口径 Reference Diameter 语义：源给定静压
+    位于参考直径截面，供给量 Q 流经该截面加速，节点腔室总压抬高
+    动压头——复现 FM 报告"节点值 = 源给定 + 源臂速度头"。
+    """
+    net = Network()
+    net.add_component(PressureSource("PS1", "a", pressure=5e5,
+                                     pressure_type="static",
+                                     reference_diameter=0.025,
+                                     total_temperature=300.0))
+    net.add_component(Pipe("P1", "a", "b", length=8.0, diameter=0.03,
+                           roughness=4.6e-5))
+    net.add_component(PressureSource("PS2", "b", pressure=4e5,
+                                     pressure_type="static",
+                                     total_temperature=300.0))
+    water = _water()
+    r = SteadySolver(net, water).solve()
+    assert r["converged"]
+    q = r["components"]["P1"]["flow_rate"]
+    assert q > 0 and r["outer_passes"] > 1
+    a_ref = 0.25 * math.pi * 0.025 ** 2
+    expect = 5e5 + 0.5 * water.density * (q / a_ref) ** 2
+    assert math.isclose(r["node_pressures"]["a"], expect,
+                        rel_tol=1e-12, abs_tol=0.5)
+    assert r["components"]["PS1"]["pressure_eff"] == pytest.approx(
+        expect, abs=0.5)
+    # 动压自反馈增强驱动：高于同网络纯静压口径的流量
+    net0 = Network()
+    net0.add_component(PressureSource("PS1", "a", pressure=5e5,
+                                      pressure_type="static",
+                                      total_temperature=300.0))
+    net0.add_component(Pipe("P1", "a", "b", length=8.0, diameter=0.03,
+                            roughness=4.6e-5))
+    net0.add_component(PressureSource("PS2", "b", pressure=4e5,
+                                      pressure_type="static",
+                                      total_temperature=300.0))
+    q0 = SteadySolver(net0, water).solve()["components"]["P1"]["flow_rate"]
+    assert q > q0
+
+
+def test_pressure_source_ref_diameter_degenerates_static():
+    """参考直径极大（动压头→0）：退化为纯静压口径。"""
+    def build(d_ref):
+        net = Network()
+        kw = dict(pressure=5e5, pressure_type="static",
+                  total_temperature=300.0)
+        if d_ref:
+            kw["reference_diameter"] = d_ref
+        net.add_component(PressureSource("PS1", "a", **kw))
+        net.add_component(Pipe("P1", "a", "b", length=8.0, diameter=0.03,
+                               roughness=4.6e-5))
+        net.add_component(PressureSource("PS2", "b", pressure=4e5,
+                                         pressure_type="static",
+                                         total_temperature=300.0))
+        return net
+
+    water = _water()
+    r = SteadySolver(build(10.0), water).solve()
+    r0 = SteadySolver(build(None), water).solve()
+    assert r["converged"]
+    assert math.isclose(r["node_pressures"]["a"], 5e5, abs_tol=0.1)
+    assert math.isclose(r["components"]["P1"]["flow_rate"],
+                        r0["components"]["P1"]["flow_rate"], rel_tol=1e-6)
+    assert r["outer_passes"] >= 1
+
+
+def test_pressure_source_ref_diameter_backflow_clamp():
+    """倒灌（网络向源注入）：动压头 clamp 为 0，节点 = 设定静压。
+
+    FM 静压源吸收时节点按设定值原值处理（报告实证），且吸收减速
+    增压属源臂内部语义不在网络侧叠加；clamp 同时使外循环 g 在倒灌
+    支上线性化（g = p − p_s），防割线跨 inject/extract kink 失真。
+    """
+    net = Network()
+    net.add_component(PressureSource("PS1", "a", pressure=4e5,
+                                     pressure_type="static",
+                                     reference_diameter=0.025,
+                                     total_temperature=300.0))
+    net.add_component(Pipe("P1", "b", "a", length=8.0, diameter=0.03,
+                           roughness=4.6e-5))
+    net.add_component(PressureSource("PS2", "b", pressure=5e5,
+                                     pressure_type="static",
+                                     total_temperature=300.0))
+    water = _water()
+    r = SteadySolver(net, water).solve()
+    assert r["converged"]
+    assert r["components"]["PS1"]["flow_rate"] < 0.0   # 倒灌（吸收）
+    assert math.isclose(r["node_pressures"]["a"], 4e5,
+                        rel_tol=1e-12, abs_tol=1e-6)
+
+
+def test_pressure_source_ref_diameter_gas_local_density():
+    """气体参考直径源：当地密度动压头自洽（独立复算核对）。
+
+    ρ 取参考截面当地值（p_eff/(R·T_loc)，T_loc = T0 − v²/2cp，
+    与孔板 arm1 动压同式）；测试内独立定点复算整个 p_eff-ρ-v 耦合。
+    """
+    net = Network()
+    net.add_component(PressureSource("PS1", "a", pressure=1.1e6,
+                                     pressure_type="static",
+                                     reference_diameter=0.025,
+                                     total_temperature=650.0))
+    # 高阻抗支路（A_pipe < A_ref，定点增益 < 1）：参考直径远小于
+    # 连接管道且驱动充裕时无有限自洽解（参考截面节流壅塞工况），
+    # 属不适定用法
+    net.add_component(Pipe("P1", "a", "b", length=4.0, diameter=0.02,
+                           roughness=4.6e-5))
+    net.add_node("b", pressure=1.0e6)
+    air = _air()
+    r = SteadySolver(net, air).solve()
+    assert r["converged"]
+    m = r["components"]["P1"]["mass_flow"]
+    assert m > 0 and r["outer_passes"] > 1
+    a_ref = 0.25 * math.pi * 0.025 ** 2
+    # 独立复算：p_eff = p_s + ½ρv²、ρ = p_eff/(R·(T0−v²/2cp)) 定点
+    rho = air.density
+    p_eff = 1.1e6
+    for _ in range(60):
+        v = m / (rho * a_ref)
+        head = 0.5 * rho * v * v
+        p_eff = 1.1e6 + head
+        t_loc = max(650.0 - v * v / (2.0 * air.cp), 30.0)
+        rho_new = p_eff / (air.gas_constant * t_loc)
+        if abs(rho_new - rho) <= 1e-12 * rho:
+            rho = rho_new
+            break
+        rho = 0.5 * rho + 0.5 * rho_new
+    assert math.isclose(r["node_pressures"]["a"], p_eff, abs_tol=0.5)
+
+
+def _net_duct_ref(p_s, p_out, d_ref):
+    """duct K 重构算例（FM 口径）：d_ref=None 为纯静压口径。"""
+    net = Network()
+    kw = dict(pressure=p_s, pressure_type="static",
+              total_temperature=288.0)
+    if d_ref:
+        kw["reference_diameter"] = d_ref
+    net.add_component(PressureSource("PS1", "in", **kw))
+    net.add_component(InternalDuct("D", "in", "out", length=0.5,
+                                   flow_area=1.767e-4,
+                                   hydraulic_diameter=0.015,
+                                   friction_option="loss_k",
+                                   loss_coefficient=0.4336, n_internal=20))
+    net.add_node("out", pressure=p_out)
+    return net
+
+
+def test_pressure_source_ref_diameter_matches_manual_head():
+    """FM 对标口径：自动自洽 vs 手动两步（节点值 = 源给定 + 速度头）。
+
+    FM 静压源对齐规则（docs/fm_manual_notes.md）：按报告节点值填
+    （= 源给定 + 源臂速度头）或用 reference_diameter 自动算。重构
+    duct K 算例（K=0.4336，FM 报告 150 Pa = 0.4336·½·12.87·7.34²；
+    原始边界数值随手册笔记丢失，此处锁定口径与自洽方向）：手动法
+    速度头按纯静压解流量一步外推（偏低），自动法随解流量自洽，
+    两者偏差应在 FM 对标带宽（±8%）内。
+    """
+    air = Fluid("Air", 288.0, 1093000.0)
+    p_s, p_out, d_ref = 1093000.0, 1092850.0, 0.025
+    a_ref = 0.25 * math.pi * d_ref ** 2
+    r_auto = SteadySolver(_net_duct_ref(p_s, p_out, d_ref), air).solve()
+    m_auto = r_auto["components"]["D"]["mass_flow"]
+    # 手动两步：纯静压解 → ρ 用源驻点条件 → 节点值 = p_s + ½ρ(Q/A_ref)²
+    r0 = SteadySolver(_net_duct_ref(p_s, p_out, None), air).solve()
+    m0 = r0["components"]["D"]["mass_flow"]
+    rho0 = p_s / (air.gas_constant * 288.0)
+    v0 = m0 / (rho0 * a_ref)
+    r1 = SteadySolver(_net_duct_ref(p_s + 0.5 * rho0 * v0 * v0, p_out,
+                                    None), air).solve()
+    m1 = r1["components"]["D"]["mass_flow"]
+    assert r_auto["converged"] and r0["converged"] and r1["converged"]
+    assert m_auto > m0 and m1 > m0          # 动压头增强驱动
+    assert math.isclose(m_auto, m1, rel_tol=0.08)
+
+
+def test_pressure_source_ref_diameter_validation():
+    """构造校验：参考直径必须为正，且仅静压口径可用。"""
+    with pytest.raises(ValueError, match="reference_diameter"):
+        PressureSource("PS", "a", pressure_type="static",
+                       reference_diameter=-0.025)
+    with pytest.raises(ValueError, match="static"):
+        PressureSource("PS", "a", pressure_type="total",
+                       reference_diameter=0.025)
+    ps = PressureSource("PS", "a", pressure_type="static",
+                        reference_diameter=0.025)
+    assert ps.reference_area() == pytest.approx(0.25 * math.pi * 0.025 ** 2)
+    assert PressureSource("PS", "a").reference_area() is None
+
+
+def test_no_ref_sources_reports_single_pass():
+    """无参考直径源的网络外循环次数 = 1（回归：结果键始终存在）。"""
+    net = Network()
+    net.add_component(PressureSource("PS1", "a", pressure=5e5,
+                                     pressure_type="static",
+                                     total_temperature=300.0))
+    net.add_component(Pipe("P1", "a", "b", length=2.0, diameter=0.05,
+                           roughness=4.6e-5))
+    net.add_node("b", pressure=4e5)
+    r = SteadySolver(net, _water()).solve()
+    assert r["converged"] and r["outer_passes"] == 1
+
+
 # ------------------------------------------------------------ lint
 
 def test_lint_sources_count_as_boundary_and_injection():
@@ -301,7 +507,8 @@ def test_sources_serialize_roundtrip(tmp_path):
                                  direction="extract", total_temperature=700.0))
     net.add_component(PressureSource("PS0", "n1", pressure=4.2e5,
                                      pressure_type="static",
-                                     temperature=300.0))
+                                     temperature=300.0,
+                                     reference_diameter=0.025))
     net.add_component(Pipe("P1", "n0", "n1", length=1.0, diameter=0.03,
                            roughness=4.6e-5))
     path = str(tmp_path / "sources.ftproj.json")
@@ -314,6 +521,7 @@ def test_sources_serialize_roundtrip(tmp_path):
     ps = net1.components["PS0"]
     assert ps.pressure == 4.2e5 and ps.pressure_type == "static"
     assert ps.temperature == 300.0 and ps.total_temperature is None
+    assert ps.reference_diameter == 0.025
     # 求解行为往返一致
     air = _air()
     r0 = SteadySolver(net, air).solve()
